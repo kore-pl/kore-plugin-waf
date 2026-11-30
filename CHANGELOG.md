@@ -1,3 +1,50 @@
+## 0.8.0 — 2026-11-30
+
+### 新增（WAF L7 P1 后端 · UA 黑名单 / 目录扫描 / 防盗链）
+
+- **`l7.p1Status` / `l7.p1Enable` / `l7.p1Disable`（同时接受 `waf.l7.p1*`）**：把 P1 三条规则拆成
+  两文件事务（ADR-0068 §3.3 / §3.4）——声明面 `kore-waf-p1-maps.conf`（http 上下文，内容策略
+  `nginx.waf.v2`：只允许受限 `map`，把 UA / request_uri 折叠成 0/1）与执行面
+  `kore-waf-p1-server.inc`（server 上下文，内容策略 `nginx.waf.server.v1`：只允许
+  `valid_referers` + `if ($布尔) { return 403|444; }`，由 site 在每个 `server {}` 内固定
+  include）。`p1Enable` 参数：`uaPatterns`（K-RE pattern）、`blockScanners`（URI 前缀，如
+  `/.git/`）、`refererAllow`（防盗链域名）；三者不能全空，且防盗链不能单独启用（声明面必须
+  至少有一个 map 块）。
+- **四道门（顺序不可省）**：写两文件（声明面先写、执行面后写的惰性顺序）→ `nginx -t` 语法门 →
+  `nginx -T` 生效性 + 唯一性 + 覆盖度门（两个 marker 都在；每个 `$kore_waf_*` 的 map 定义恰好
+  1 次；`.inc` 的 dump 段数 == site vhost `server {` 块数）→ `nginx -s reload`。任一门失败按
+  「执行面 → 声明面」逆序还原 → 再 `nginx -t` 复核 → **不 reload**；结果用
+  `reverted` / `config_valid` / `verified` 三个字段分别报告（不再用单一 `rolled_back` 混表
+  「回滚动作是否完成」与「回滚后配置是否合法」）。
+- **`p1Status`**：`pair`（`both` / `declaration_only` / `server_only` / `none`）、两文件存在性 /
+  大小 / sha256 / marker、`nginx -T` 的两 marker、`coverage`（期望/实际）、是否 `enabled` 与
+  一句话 `summary`；通道缺失 / nginx 缺失 / `-T` 失败都只降级字段，不把只读查询变成协议错误。
+- **`p1Disable`**：先删执行面（停止拦截）再删声明面（避免未定义变量）→ `-t` → `-T` 复核两
+  marker 归零 → reload；两文件本就不存在时幂等成功且不执行任何提权动作；任一门失败写回两文件。
+- **`info.json` 新增 4 条 root action**：`waf-p1-maps-write` / `waf-p1-maps-delete`（类目
+  `nginx.waf.p1.d`，内容策略 `nginx.waf.v2`）与 `waf-p1-server-write` / `waf-p1-server-delete`
+  （类目 `nginx.waf.server.d`，内容策略 `nginx.waf.server.v1`），均 `target=/etc/nginx/conf.d/`。
+- **`root_actions` 预算 16→20**：ADR-0068 lead 裁决（2026-11-30，task-57 卡点；内核卡
+  `rootcap-20` 同步 `registry/validate.go`、`pluginapitest.MaxRootActions` 与
+  `PLUGIN-PROTOCOL §3.1.3`）。`requires_kore` 抬到 `>=0.1.15 <0.2.0`：0.1.15 才含三个新类目 /
+  三个新策略，且上限仍为 16 的旧内核会在安装期以 `E_INVALID` 拒装。
+- 版本 bump 原因：新增方法 + 4 条 root action + `info.json` / `manifest.json` 内容变化会改变
+  dist sha 与能力面，属 feat → minor（0.7.2 → 0.8.0）。
+
+### 测试
+
+- 新增 `internal/wafop/p1_test.go`：两份 canonical 渲染逐字断言；K-RE / 目录前缀 / 防盗链域名的
+  反例矩阵；假 runner 覆盖四道门每一道失败与回滚顺序（先执行面后声明面、回滚后 `-t` 复核、
+  **不 reload**）；唯一性（重复 map 变量）/ 覆盖度（2 个 server 块 vs 1 段 include）失败；
+  参数 / confirm / 通道缺失不碰宿主；`status` 四种 pair 与启用判据；`disable` 顺序、幂等与
+  三类失败写回。
+- 涟漪：`tests/e2e` 声明方法数 15→18 并补 3 个 P1 方法；`rootactions_schema_test.go` 的
+  `root_actions` 本地断言改为 20 条（协议上限由 lead 裁决 16→20），保留「21 条被拒」反例，
+  并给 file_write / file_delete 增加按动作 id 的类目/策略契约表。
+- 残余风险：本仓仍钉 SDK v0.1.5（不含 `nginx.waf.v2` / `nginx.waf.server.v1` 与新类目常量），
+  P1 的类目 / 策略 / 文件名以字符串字面量声明；clean clone 需随 pluginapi 发布后升级依赖，
+  并由内核侧复验类目与策略。
+
 ## 0.7.2 — 2026-11-30
 
 ### 修复（生态口径对齐）

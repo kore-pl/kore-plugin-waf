@@ -102,6 +102,12 @@ func (r *Runtime) Call(method string, params json.RawMessage) (json.RawMessage, 
 		return r.callL7Enable(params)
 	case "l7.disable":
 		return r.callL7Disable(params)
+	case "l7.p1Status":
+		return r.callP1Status(params)
+	case "l7.p1Enable":
+		return r.callP1Enable(params)
+	case "l7.p1Disable":
+		return r.callP1Disable(params)
 	}
 	return nil, errNotFound(method)
 }
@@ -113,7 +119,9 @@ func businessVerb(method string) (string, bool) {
 	case "status", "rules", "logs", "blockLog", "toggle", "ban", "unban", "bans",
 		"rule.add", "rule.remove", "rule.toggle",
 		// L7（CC 防护）方法：l7.status / l7.enable / l7.disable（也接受 waf.l7.* 形式）。
-		"l7.status", "l7.enable", "l7.disable":
+		"l7.status", "l7.enable", "l7.disable",
+		// P1（UA / 目录扫描 / 防盗链）方法：l7.p1Status / p1Enable / p1Disable。
+		"l7.p1Status", "l7.p1Enable", "l7.p1Disable":
 		if verb == "blockLog" {
 			return "logs", true
 		}

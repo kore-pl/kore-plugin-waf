@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/pengtang1024/kore-plugin-waf/internal/wafop"
 	"github.com/pengtang1024/kore/pkg/pluginapi"
 )
 
@@ -51,6 +53,50 @@ var localRootActionIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // maxRootActionDescriptionRunes 与 pluginapi.MaxRootActionDescriptionRunes 同值。
 const maxRootActionDescriptionRunes = 200
 
+// maxRootActionsProtocol 是 root_actions 协议上限的本地镜像。
+//
+// **2026-11-30 ADR-0068 lead 裁决：16→20**（task-57 卡点；由内核卡 rootcap-20 同步
+// kore/internal/core/registry/validate.go、pluginapitest.MaxRootActions 与
+// PLUGIN-PROTOCOL §3.1.3）。W1 新增 2 条 file_write + 2 条 file_delete 后共 20 条；
+// info.json 的 requires_kore >=0.1.15 保证上限仍为 16 的旧内核在安装期拒装
+// （E_INVALID），不会带着 20 条动作上线。
+const maxRootActionsProtocol = 20
+
+// checkRootActionBudget 是 root_actions 条数判据的单一实现（主测试与反例测试共用）。
+func checkRootActionBudget(actions []localRootAction) error {
+	if len(actions) > maxRootActionsProtocol {
+		return fmt.Errorf("root_actions 最多 %d 条，当前 %d", maxRootActionsProtocol, len(actions))
+	}
+	return nil
+}
+
+// rootActionFileWriteClasses 是受控写动作 → (类目, 内容策略) 的契约表。
+//
+// 动作 id 与类目/策略是 info.json 与内核类目表的共同契约：写错一个字段，内核
+// ValidateRootAction 会在安装期拒绝（fail-closed），因此这里逐条钉死。
+var rootActionFileWriteClasses = map[string]struct {
+	Class  string
+	Policy string
+}{
+	"waf-conf-write":      {"nginx.waf.conf.d", "nginx.waf.v1"},
+	"waf-p1-maps-write":   {"nginx.waf.p1.d", "nginx.waf.v2"},
+	"waf-p1-server-write": {"nginx.waf.server.d", "nginx.waf.server.v1"},
+}
+
+// rootActionFileDeleteClasses 是受控删动作 → 类目的契约表。
+var rootActionFileDeleteClasses = map[string]string{
+	"waf-conf-delete":      "nginx.waf.conf.d",
+	"waf-p1-maps-delete":   "nginx.waf.p1.d",
+	"waf-p1-server-delete": "nginx.waf.server.d",
+}
+
+// rootActionFileWriteMaxBytes 是各类目的正文上限（ADR-0062 / ADR-0068 §3.1）。
+var rootActionFileWriteMaxBytes = map[string]int{
+	"nginx.waf.conf.d":   32 * 1024,
+	"nginx.waf.p1.d":     32 * 1024,
+	"nginx.waf.server.d": 8 * 1024,
+}
+
 // protocolNginxConfDir 是类目 nginx.waf.conf.d 的固定目录（ADR-0062 §3.1）。
 const protocolNginxConfDir = "/etc/nginx/conf.d/"
 
@@ -79,8 +125,8 @@ func TestInfoJSONRootActionsLocalSchema(t *testing.T) {
 	if !snapshot.RequiresRoot {
 		t.Fatal("root_actions 非空时 requires_root 必须为 true（协议 §3.1.3 / ADR-0018）")
 	}
-	if len(snapshot.RootActions) > 16 {
-		t.Fatalf("root_actions 最多 16 条，当前 %d", len(snapshot.RootActions))
+	if err := checkRootActionBudget(snapshot.RootActions); err != nil {
+		t.Fatal(err)
 	}
 	seen := make(map[string]struct{}, len(snapshot.RootActions))
 	for _, action := range snapshot.RootActions {
@@ -141,22 +187,30 @@ func TestInfoJSONRootActionsLocalSchema(t *testing.T) {
 		}
 		if action.FileWrite != nil {
 			check := action.FileWrite
-			if check.PrefixClass != "nginx.waf.conf.d" {
-				t.Errorf("%s file_write.prefix_class=%q，期望 nginx.waf.conf.d", prefix, check.PrefixClass)
+			want, ok := rootActionFileWriteClasses[action.ID]
+			if !ok {
+				t.Errorf("%s 不在受控写动作契约表内（新增 file_write 必须同步本表与内核类目表）", prefix)
+			} else {
+				if check.PrefixClass != want.Class {
+					t.Errorf("%s file_write.prefix_class=%q，期望 %q", prefix, check.PrefixClass, want.Class)
+				}
+				if check.ContentPolicy != want.Policy {
+					t.Errorf("%s file_write.content_policy=%q，期望 %q", prefix, check.ContentPolicy, want.Policy)
+				}
+				if maxBytes := rootActionFileWriteMaxBytes[want.Class]; maxBytes > 0 && (check.MaxBytes < 0 || check.MaxBytes > maxBytes) {
+					t.Errorf("%s file_write.max_bytes=%d 超出 0 或 ≤%d", prefix, check.MaxBytes, maxBytes)
+				}
 			}
 			if check.Mode != "0644" {
 				t.Errorf("%s file_write.mode=%q，期望 0644", prefix, check.Mode)
 			}
-			if check.ContentPolicy != "nginx.waf.v1" {
-				t.Errorf("%s file_write.content_policy=%q，期望 nginx.waf.v1", prefix, check.ContentPolicy)
-			}
-			if check.MaxBytes < 0 || check.MaxBytes > 32*1024 {
-				t.Errorf("%s file_write.max_bytes=%d 超出 0 或 ≤32768", prefix, check.MaxBytes)
-			}
 		}
 		if action.FileDelete != nil {
-			if action.FileDelete.PrefixClass != "nginx.waf.conf.d" {
-				t.Errorf("%s file_delete.prefix_class=%q，期望 nginx.waf.conf.d", prefix, action.FileDelete.PrefixClass)
+			want, ok := rootActionFileDeleteClasses[action.ID]
+			if !ok {
+				t.Errorf("%s 不在受控删动作契约表内（新增 file_delete 必须同步本表与内核类目表）", prefix)
+			} else if action.FileDelete.PrefixClass != want {
+				t.Errorf("%s file_delete.prefix_class=%q，期望 %q", prefix, action.FileDelete.PrefixClass, want)
 			}
 		}
 		if len(action.Argv) > 0 {
@@ -186,12 +240,12 @@ func TestInfoJSONRootActionsLocalSchema(t *testing.T) {
 	}
 }
 
-// TestInfoJSONL7RootActions 锁定 L7 的 5 条动作与预算：16 条上限内必须包含
+// TestInfoJSONL7RootActions 锁定 L7 的 5 条动作与预算：20 条上限内必须包含
 // 受控写 / 受控删 / nginx -t / -T / -s reload。
 func TestInfoJSONL7RootActions(t *testing.T) {
 	snapshot := readInfoJSON(t)
-	if len(snapshot.RootActions) > 16 {
-		t.Fatalf("root_actions 超协议上限：%d", len(snapshot.RootActions))
+	if err := checkRootActionBudget(snapshot.RootActions); err != nil {
+		t.Fatalf("root_actions 超协议上限：%v", err)
 	}
 	byID := make(map[string]localRootAction, len(snapshot.RootActions))
 	for _, action := range snapshot.RootActions {
@@ -279,4 +333,89 @@ func moduleVersion(t *testing.T) string {
 		}
 	}
 	return "unknown"
+}
+
+// TestInfoJSONP1RootActions 锁定 W1 的 4 条 P1 动作：2 条 file_write + 2 条 file_delete，
+// 类目 / 内容策略 / 固定文件名与实现常量逐字一致。
+//
+// 文件名不在 info.json 的 schema 里（内核只按类目校验 kore-<plugin>-<suffix>），因此
+// 这里把「实现常量 → 动作描述」对齐，防止出现「文档写 A、渲染写 B」。
+func TestInfoJSONP1RootActions(t *testing.T) {
+	snapshot := readInfoJSON(t)
+	byID := make(map[string]localRootAction, len(snapshot.RootActions))
+	for _, action := range snapshot.RootActions {
+		byID[action.ID] = action
+	}
+	writes := []struct {
+		id       string
+		class    string
+		policy   string
+		fileName string
+	}{
+		{"waf-p1-maps-write", "nginx.waf.p1.d", "nginx.waf.v2", wafop.P1MapsFileName},
+		{"waf-p1-server-write", "nginx.waf.server.d", "nginx.waf.server.v1", wafop.P1ServerFileName},
+	}
+	for _, want := range writes {
+		action, ok := byID[want.id]
+		if !ok || action.FileWrite == nil {
+			t.Fatalf("缺少 file_write 动作 %s", want.id)
+		}
+		if action.FileWrite.PrefixClass != want.class {
+			t.Errorf("%s prefix_class=%q，期望 %q", want.id, action.FileWrite.PrefixClass, want.class)
+		}
+		if action.FileWrite.ContentPolicy != want.policy {
+			t.Errorf("%s content_policy=%q，期望 %q", want.id, action.FileWrite.ContentPolicy, want.policy)
+		}
+		if action.Target != protocolNginxConfDir {
+			t.Errorf("%s target=%q，期望 %q", want.id, action.Target, protocolNginxConfDir)
+		}
+		if !strings.Contains(action.Description, want.fileName) {
+			t.Errorf("%s description 未点名固定文件名 %q：%q", want.id, want.fileName, action.Description)
+		}
+	}
+	deletes := []struct {
+		id       string
+		class    string
+		fileName string
+	}{
+		{"waf-p1-maps-delete", "nginx.waf.p1.d", wafop.P1MapsFileName},
+		{"waf-p1-server-delete", "nginx.waf.server.d", wafop.P1ServerFileName},
+	}
+	for _, want := range deletes {
+		action, ok := byID[want.id]
+		if !ok || action.FileDelete == nil {
+			t.Fatalf("缺少 file_delete 动作 %s", want.id)
+		}
+		if action.FileDelete.PrefixClass != want.class {
+			t.Errorf("%s prefix_class=%q，期望 %q", want.id, action.FileDelete.PrefixClass, want.class)
+		}
+		if !strings.Contains(action.Description, want.fileName) {
+			t.Errorf("%s description 未点名固定文件名 %q：%q", want.id, want.fileName, action.Description)
+		}
+	}
+	// 文件名必须落在受控写/删的归属前缀内，且执行面必须是 .inc（避开 http 的 *.conf 自动 include）。
+	if !strings.HasPrefix(wafop.P1MapsFileName, "kore-waf-") || !strings.HasSuffix(wafop.P1MapsFileName, ".conf") {
+		t.Fatalf("声明面文件名 %q 不满足 kore-<plugin>-*.conf", wafop.P1MapsFileName)
+	}
+	if !strings.HasPrefix(wafop.P1ServerFileName, "kore-waf-") || !strings.HasSuffix(wafop.P1ServerFileName, ".inc") {
+		t.Fatalf("执行面文件名 %q 不满足 kore-<plugin>-*.inc", wafop.P1ServerFileName)
+	}
+	if wafop.P1IncludeGlob != "/etc/nginx/conf.d/kore-waf-*.inc" {
+		t.Fatalf("固定 include glob = %q，期望 /etc/nginx/conf.d/kore-waf-*.inc（ADR-0068 §3.2）", wafop.P1IncludeGlob)
+	}
+}
+
+// TestRootActionBudgetCounterexample 保留「21 条被拒」的反例：上限不是只写在主测试里
+// 的一句断言——21 条必须仍然失败，防止未来有人把判据改成「有多少收多少」。
+func TestRootActionBudgetCounterexample(t *testing.T) {
+	actions := make([]localRootAction, 0, maxRootActionsProtocol+1)
+	for index := 0; index <= maxRootActionsProtocol; index++ {
+		actions = append(actions, localRootAction{ID: fmt.Sprintf("action-%d", index)})
+	}
+	if err := checkRootActionBudget(actions); err == nil {
+		t.Fatalf("%d 条 root_actions 必须被拒（协议上限 %d）", len(actions), maxRootActionsProtocol)
+	}
+	if err := checkRootActionBudget(actions[:maxRootActionsProtocol]); err != nil {
+		t.Fatalf("%d 条必须通过：%v", maxRootActionsProtocol, err)
+	}
 }

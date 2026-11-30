@@ -1,7 +1,7 @@
 {
   "id": "waf",
   "name": "WAF 插件",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "protocol": "kore.plugin.v1",
   "lifecycle": "lazy",
   "depth_level": "production",
@@ -25,10 +25,13 @@
     "waf.rule.toggle": "system:admin",
     "waf.l7.status": "system:read",
     "waf.l7.enable": "system:admin",
-    "waf.l7.disable": "system:admin"
+    "waf.l7.disable": "system:admin",
+    "waf.l7.p1Status": "system:read",
+    "waf.l7.p1Enable": "system:admin",
+    "waf.l7.p1Disable": "system:admin"
   },
   "triggers": [],
-  "requires_kore": ">=0.1.14 <0.2.0",
+  "requires_kore": ">=0.1.15 <0.2.0",
   "resources": {
     "memory_mb": 6,
     "cpu_quota": "15%",
@@ -39,7 +42,7 @@
   "scenario_tags": [
     "sec"
   ],
-  "size_bytes": 2965519,
+  "size_bytes": 3000297,
   "requires_root": true,
   "root_actions": [
     {
@@ -203,6 +206,46 @@
       "writes_host": true,
       "target": "/etc/nginx/conf.d/",
       "description": "受控删除 WAF 的 CC 限速片段 kore-waf-cc.conf（删前内核强制备份，失败即中止；参数：args[0] 文件名）"
+    },
+    {
+      "id": "waf-p1-maps-write",
+      "file_write": {
+        "prefix_class": "nginx.waf.p1.d",
+        "mode": "0644",
+        "content_policy": "nginx.waf.v2"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控写 WAF P1 的声明面片段 kore-waf-p1-maps.conf（类目 nginx.waf.p1.d / 内容策略 nginx.waf.v2；参数：args[0] 文件名、content 正文）"
+    },
+    {
+      "id": "waf-p1-maps-delete",
+      "file_delete": {
+        "prefix_class": "nginx.waf.p1.d"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控删除 WAF P1 的声明面片段 kore-waf-p1-maps.conf（删前内核强制备份，失败即中止；参数：args[0] 文件名）"
+    },
+    {
+      "id": "waf-p1-server-write",
+      "file_write": {
+        "prefix_class": "nginx.waf.server.d",
+        "mode": "0644",
+        "content_policy": "nginx.waf.server.v1"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控写 WAF P1 的执行面片段 kore-waf-p1-server.inc（类目 nginx.waf.server.d / 内容策略 nginx.waf.server.v1；参数：args[0] 文件名、content 正文）"
+    },
+    {
+      "id": "waf-p1-server-delete",
+      "file_delete": {
+        "prefix_class": "nginx.waf.server.d"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控删除 WAF P1 的执行面片段 kore-waf-p1-server.inc（删前内核强制备份，失败即中止；参数：args[0] 文件名）"
     },
     {
       "id": "nginx-test",
