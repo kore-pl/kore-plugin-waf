@@ -1,3 +1,10 @@
+## 0.6.0 — 2026-11-30
+
+### 新增（深度等级升级 · production）
+
+- **basic → production**：证据驱动升级，非仅改字段。本轮新建 `tests/boundary/` 四类边界用例并逐个真跑：`异常输入`（空/超长/非法字符规则字段、畸形 JSON、超范围 ttl/limit、未知方法）、`并发`（多 goroutine 并发读写 status/rules/logs/bans 与拒绝路径，`-race` 无数据竞争）、`权限`（注入非 root 主体，敏感方法 ban/unban/rule.* 返回 `E_NEED_ROOT` 且提示含 `kored`；关闭防护未带 confirm 返回 `E_UNAUTHORIZED`）、`资源耗尽`（超大规则文件按 fail-closed 跳过、封禁条数上限、重复条目幂等）。边界用例为 mock 环境、非真机，只用注入的文件系统 / root-action 通道覆盖插件自身的判定路径，不声称验证真实 nftables / 真实用户权限；`tests/fault/` 四类（kill-9 / 超时 / 磁盘满 / cgroup 超限）此前已齐，本轮复核仍全部通过。
+- 版本 bump 原因：深度等级从 basic 升 production 属能力级提升（RELEASE §1 feat → minor，0.x 主版本不动），且 `info.json` / `manifest.json` 改动会改变 dist 包 sha（§1/§0 同一 id@version 只允许一个 sha），按 minor 从 0.5.4 递增到 0.6.0。
+
 ## 0.5.4 — 2026-11-26
 
 ### 修复（安全正确性 · 规则复活）
