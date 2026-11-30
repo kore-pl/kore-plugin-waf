@@ -1,6 +1,6 @@
 # 贡献指南（CONTRIBUTING）
 
-本仓库是 **kore** 的「WAF 插件」插件：id `waf`，生命周期 `lazy`，深度等级 `basic`，协议 `kore.plugin.v1`，`requires_kore` 为 `>=0.1.14 <0.2.0`。它独立成仓：独立版本线、独立 CI（**少触发**：push main / tag `v*` / PR / 手动，2026-11-23 策略：CI 少执行）、独立发版。日常验证用本地 `make check`；发布前跑两次 `make dist` 核对 sha 一致。内核与协议仓库 `kore` 的改动不在本仓做。
+本仓库是 **kore** 的「WAF 插件」插件：id `waf`，生命周期 `lazy`，深度等级 `production`，协议 `kore.plugin.v1`，`requires_kore` 为 `>=0.1.14 <0.2.0`。它独立成仓：独立版本线、独立 CI（**少触发**：push main / tag `v*` / PR / 手动，2026-11-23 策略：CI 少执行）、独立发版。日常验证用本地 `make check`；发布前跑两次 `make dist` 核对 sha 一致。内核与协议仓库 `kore` 的改动不在本仓做。
 
 ## 1. 能改与不能改
 
@@ -43,7 +43,7 @@
 
 1. SemVer：`MAJOR.MINOR.PATCH`。`0.x` 允许破坏性变更，但必须同时有 `kore` ADR、`CHANGELOG.md` 标 `BREAKING`、`requires_kore` 区间同步。
 2. `info.json.version` 与 `manifest.json.version` **同步 bump**，`CHANGELOG.md` 记条目。
-3. 打 tag `v0.5.1`（形如 `vX.Y.Z`），推 tag 触发 release 产物。
+3. 打 tag `v0.7.2`（形如 `vX.Y.Z`），推 tag 触发 release 产物。
 4. `make dist` 产出 `dist/waf-0.7.2.tar.gz` + `.sha256`；tag 的 release 附件就是这两个文件。
 5. 发完在 `kore-plugins` 仓更新 `index/plugins.json`（`sha256` / `size_bytes` / `download_url` 与包一致）、`versions.lock.json`（追加本版本）与 `presets/*.json`（固定版本引用）。**同一 `id@version` 只允许一个 sha，任何改变 dist sha 的改动必须 bump 版本**。
 
