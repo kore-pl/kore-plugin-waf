@@ -12,7 +12,7 @@ WAF-движка** и **никогда не выполняет nft в проце
 из ADR-0018 (ADR-0022 фиксирует форму команд).
 
 - Протокол: `kore.plugin.v1`, `lifecycle=lazy`, уровень глубины `basic`; разрешения `system:read` + `system:admin`.
-- Привилегии: объявляет `requires_root: true` и 12 `root_actions` (все — инструкции nft, `irreversible:false`, все обратимые).
+- Привилегии: объявляет `requires_root: true` и 20 `root_actions` (все — инструкции nft, `irreversible:false`, все обратимые).
 - Тег сценария: `sec`; бюджет ресурсов 6 МиБ / 15% CPU / 16 pids.
 
 ## Поверхность методов (10 бизнес-методов)

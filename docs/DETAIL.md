@@ -11,7 +11,7 @@ WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面 + L7 CC 防护
 插件进程里 exec nft / nginx**：一切写操作与宿主命令都经 ADR-0018 的 root-action 通道（ADR-0022 锁死命令形状）。
 
 - 协议：`kore.plugin.v1`，`lifecycle=lazy`，深度等级 `production`；能力 `system:read` + `system:admin`。
-- 提权：声明 `requires_root: true` + 16 个 `root_actions`（nft / nginx 执行 + 受控写 / 删，`irreversible:false`，都能反向操作；受协议 16 条上限约束）。
+- 提权：声明 `requires_root: true` + 20 个 `root_actions`（nft / nginx 执行 + 受控写 / 删，`irreversible:false`，都能反向操作；受协议 20 条上限约束）。
 - 场景标签：`sec`；资源预算 6 MiB / 15% CPU / 16 pids。
 
 ## 方法面（WAF / nft + L7 CC 防护）

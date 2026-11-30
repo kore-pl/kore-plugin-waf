@@ -12,7 +12,7 @@ nft im Plugin-Prozess aus**: alle Schreibvorgänge laufen über den root-action-
 (ADR-0022 legt die Befehlsform fest).
 
 - Protokoll: `kore.plugin.v1`, `lifecycle=lazy`, Tiefe `basic`; Capabilities `system:read` + `system:admin`.
-- Privilegien: deklariert `requires_root: true` und 12 `root_actions` (alles nft-Anweisungen, `irreversible:false`, alle umkehrbar).
+- Privilegien: deklariert `requires_root: true` und 20 `root_actions` (alles nft-Anweisungen, `irreversible:false`, alle umkehrbar).
 - Szenario-Tag: `sec`; Ressourcenbudget 6 MiB / 15% CPU / 16 pids.
 
 ## Methodenoberfläche (10 Geschäftsmethoden)

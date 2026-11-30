@@ -12,7 +12,7 @@ et **n'exécute jamais nft dans le processus du plugin** : toutes les écritures
 root-action de l'ADR-0018 (l'ADR-0022 verrouille la forme des commandes).
 
 - Protocole : `kore.plugin.v1`, `lifecycle=lazy`, niveau de profondeur `basic` ; capacités `system:read` + `system:admin`.
-- Privilèges : déclare `requires_root: true` et 12 `root_actions` (toutes des instructions nft, `irreversible:false`, toutes réversibles).
+- Privilèges : déclare `requires_root: true` et 20 `root_actions` (toutes des instructions nft, `irreversible:false`, toutes réversibles).
 - Étiquette de scénario : `sec` ; budget de ressources 6 Mio / 15% CPU / 16 pids.
 
 ## Surface de méthodes (10 méthodes métier)

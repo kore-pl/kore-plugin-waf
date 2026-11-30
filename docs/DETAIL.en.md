@@ -11,7 +11,7 @@ supporting `observe` (log only) and `enforce` (block) switching plus three prote
 the plugin process**: all writes go through the ADR-0018 root-action channel (ADR-0022 locks command shapes).
 
 - Protocol: `kore.plugin.v1`, `lifecycle=lazy`, depth level `basic`; capabilities `system:read` + `system:admin`.
-- Privilege: declares `requires_root: true` plus 12 `root_actions` (all nft statements, `irreversible:false`, all reversible).
+- Privilege: declares `requires_root: true` plus 20 `root_actions` (all nft statements, `irreversible:false`, all reversible).
 - Scenario tag: `sec`; resource budget 6 MiB / 15% CPU / 16 pids.
 
 ## Method surface (10 business methods)

@@ -102,7 +102,8 @@ enable:
   4. 门2：nginx -t            失败 → 逆序还原 → -t 复核 → 不 reload → E_UPSTREAM
   5. 门3：nginx -T            a) 两 marker 都在 dump
                               b) 每个 $kore_waf_* 的 map 定义 == 1 次
-                              c) .inc 段数 == site vhost 的 server { 块数
+                              c) site 段内 include 行数 == site vhost 的 server { 块数
+                                 （`.inc` 文件段数仅辅助，不参与判据）
                              失败 → 逆序还原 → -t → 不 reload → E_CONFLICT / E_UNSUPPORTED
   6. 门4：nginx -s reload     失败 → 还原两文件 → -t → 报 E_UPSTREAM
   7. 回读 status：applied/verified/enabled + coverage
@@ -112,7 +113,7 @@ disable:
 
 **门 3 的实现细节**：
 
-- 从 `nginx -T` 输出按 `^# configuration file <path>:$` 切段；统计 `kore-waf-p1-server.inc` 段数。
+- 从 `nginx -T` 输出按 `^# configuration file <path>:$` 切段；统计 site vhost（`kore-site-*.conf`）段内 `include .../kore-waf-p1-server.inc;` 行数；`.inc` 文件段数只作辅助字段 `inc_sections`，不参与判据。
 - 统计 site vhost 段（`kore-site-*.conf`）内 `^server \{$` 行数；两者不等 → `E_CONFLICT`（site 未升级/未重渲染/被手工改）。
 - 统计 `^map \S+ (\$kore_waf_\w+) \{$` 的目标变量出现次数；>1 → `E_CONFLICT`（重复定义后者覆盖，实测 `-t` 不报）。
 - 门 3 只有在门 2 通过后执行；任一失败都**不 reload**（旧 worker 保持旧配置）。
@@ -127,8 +128,9 @@ disable:
 | `pair` | string | `complete` / `incomplete`（只有其一） |
 | `config_valid` | bool | 当前 `nginx -t` 是否通过（只读诊断，不触发写） |
 | `coverage.servers` | int | dump 中 site vhost 的 `server {` 数 |
-| `coverage.includes` | int | dump 中执行面被 include 的次数 |
-| `coverage.complete` | bool | 两者相等 |
+| `coverage.includes` | int | dump 中 site vhost 段内执行面 include 行数 |
+| `coverage.inc_sections` | int | dump 中执行面文件的段数（辅助字段，不参与判据） |
+| `coverage.complete` | bool | `servers` 与 `includes` 相等 |
 | `rules` | object | 回读的 UA/扫描/热链参数摘要 |
 | `dump` | object | `checked` / `ok` / `markers` |
 

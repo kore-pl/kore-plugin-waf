@@ -12,7 +12,7 @@ y **nunca ejecuta nft en el proceso del plugin**: todas las escrituras pasan por
 de ADR-0018 (ADR-0022 fija la forma de los comandos).
 
 - Protocolo: `kore.plugin.v1`, `lifecycle=lazy`, nivel de profundidad `basic`; capacidades `system:read` + `system:admin`.
-- Privilegios: declara `requires_root: true` y 12 `root_actions` (todas sentencias nft, `irreversible:false`, todas reversibles).
+- Privilegios: declara `requires_root: true` y 20 `root_actions` (todas sentencias nft, `irreversible:false`, todas reversibles).
 - Etiqueta de escenario: `sec`; presupuesto de recursos 6 MiB / 15% CPU / 16 pids.
 
 ## Superficie de métodos (10 métodos de negocio)

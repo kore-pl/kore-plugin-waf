@@ -12,7 +12,7 @@ WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面 + L7 CC 防护
 
 - 协议：`kore.plugin.v1`，`lifecycle=lazy`，`depth_level=production`
 - 能力：`system:read` + `system:admin`（写方法 `waf.ban` / `waf.unban` / `waf.toggle` / `waf.config.set` / `waf.rule.add` / `waf.rule.remove` / `waf.rule.toggle` / `waf.l7.enable` / `waf.l7.disable` 走 admin）
-- 提权：声明 `requires_root: true` + **16 个 `root_actions`**（nft / nginx 执行 + 受控写 / 删，全部 `irreversible:false`——都能反向操作；数量受协议 16 条上限约束）
+- 提权：声明 `requires_root: true` + **20 个 `root_actions`**（nft / nginx 执行 + 受控写 / 删，全部 `irreversible:false`——都能反向操作；数量受协议 20 条上限约束）
 - 场景标签：`sec`
 
 ## 1. 方法面（WAF / nft 方法 + 配置契约 + L7 CC 防护）
@@ -125,7 +125,7 @@ table inet kore_waf            # 表
 
 ### 防护等级（0.5.0 起）
 
-等级在**同一模式**下调整内置防护的覆盖面，不新增 root 动作（协议单插件最多 16 条，本仓已用满；
+等级在**同一模式**下调整内置防护的覆盖面，不新增 root 动作（协议单插件最多 20 条，本仓已用满 20/20；
 等级复用 `nft-add-rule` / `nft-delete-rule`，仍走同一条受控通道与审计）：
 
 | 等级 | 内置规则条数 | 覆盖 |
@@ -189,7 +189,7 @@ make build && make dist
 | 故障注入（四类） | `tests/fault/` | kill → `E_UPSTREAM`、timeout → `E_UPSTREAM`、disk → `E_INTERNAL`、cgroup → `E_UNSUPPORTED`；四方法逐一注入 |
 | 端到端（构造真实布局） | `e2e_constructed_test.go` | 真实文件结构 + 环境变量指向：env → config → 检测 → 规则计数 → 日志解析 → `E_NEED_ROOT` |
 | 配置契约 | `methods_test.go` | 默认值/source、0600 落盘、非法值不落盘不改内存、env 优先级、历史变量、热生效、reload |
-| **清单 schema + 内核形状表** | `rootactions_schema_test.go` + kore `pkg/pluginapi` 的 `TestWafPluginRootActionsCrossRepo` | info.json 的 12 条 root_actions 逐条过 `ValidateRootAction`；kore 侧跨仓测试再按 ADR-0022 形状表校验一遍（含追加参数样本） |
+| **清单 schema + 内核形状表** | `rootactions_schema_test.go` + kore `pkg/pluginapi` 的 `TestWafPluginRootActionsCrossRepo` | info.json 的 20 条 root_actions 逐条过 `ValidateRootAction`；kore 侧跨仓测试再按 ADR-0022 形状表校验一遍（含追加参数样本） |
 
 **真实 nft 验证（隔离 netns，不碰宿主）**：用 `unshare -rn` 起独立网络命名空间，按 `info.json` 的声明 argv
 逐条驱动真实 nft（1.1.6）：建表/集合/链 → 临时与永久封禁 → 重复封禁幂等 → `enforce` 四条 drop 规则 →
@@ -232,9 +232,9 @@ make build && make dist
 - **贡献**：[CONTRIBUTING.md](CONTRIBUTING.md)（构建、门禁、发版、边界）。
 - **安全**：[SECURITY.md](SECURITY.md)——漏洞不要开公开 issue。
 - **行为准则**：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
-- **兼容性**：`protocol: kore.plugin.v1` · `requires_kore: >=0.1.14 <0.2.0` · `lifecycle: lazy` · 深度等级 `production`。
+- **兼容性**：`protocol: kore.plugin.v1` · `requires_kore: >=0.1.15 <0.2.0` · `lifecycle: lazy` · 深度等级 `production`。
 - **验证方式**：本地 `make check` 优先（GitHub CI 只手动触发，Gitea CI 按版本 tag 触发；发布前 `make dist` 连跑两次核对 sha 一致）。
-- **发布产物**：`make dist` → `dist/waf-0.7.2.tar.gz` + `.sha256`（位级可复现，连跑两次 sha 相同）。
+- **发布产物**：`make dist` → `dist/waf-0.8.1.tar.gz` + `.sha256`（位级可复现，连跑两次 sha 相同）。
 - **相关仓库**：[索引 kore-plugins](https://github.com/kore-pl/kore-plugins) · [协议文档](https://github.com/kore-pl/kore/blob/main/docs/PLUGIN-PROTOCOL.md) · [SDK 指南](https://github.com/kore-pl/kore/blob/main/docs/PLUGIN-SDK.md)
 
 如果你觉得这个 WAF 插件好用，欢迎给本仓库点个 ⭐ Star，让更多人看到它。
