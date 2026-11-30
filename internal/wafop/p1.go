@@ -89,6 +89,29 @@ type P1Coverage struct {
 	Matched     bool `json:"matched"`
 }
 
+// P1Rules 是 l7.p1Status 回传的已落盘规则快照（纯只读解析，不查进程内缓存）。
+//
+// 三个列表与 p1Enable 入参同形：按落盘顺序逐字回读（UA pattern 原样、目录扫描前缀
+// 已从转义 pattern 反解、防盗链域名原样）。只有两份片段都存在且都能按 canonical 形状
+// 反解时才有值；否则三个列表为空数组，原因写进 P1StatusResult.RulesError。
+type P1Rules struct {
+	// UAPatterns 是 UA 黑名单 pattern（与入参 uaPatterns 逐字一致）。
+	UAPatterns []string `json:"uaPatterns"`
+	// BlockScanners 是目录扫描 URI 前缀（与入参 blockScanners 逐字一致）。
+	BlockScanners []string `json:"blockScanners"`
+	// RefererAllow 是防盗链允许域名（与入参 refererAllow 逐字一致）。
+	RefererAllow []string `json:"refererAllow"`
+}
+
+// emptyP1Rules 返回三个空数组（JSON 里是 [] 而不是 null，UI 可无条件遍历）。
+func emptyP1Rules() P1Rules {
+	return P1Rules{
+		UAPatterns:    []string{},
+		BlockScanners: []string{},
+		RefererAllow:  []string{},
+	}
+}
+
 // P1StatusResult 是 l7.p1Status 的结果。
 type P1StatusResult struct {
 	// Available 表示宿主前置条件齐备（root-action 通道 + nginx 可执行文件）。
@@ -104,6 +127,11 @@ type P1StatusResult struct {
 	Marker P1MarkerStatus `json:"marker"`
 	// Coverage 是覆盖度明细。
 	Coverage P1Coverage `json:"coverage"`
+	// Rules 是已落盘规则的只读快照（供 UI 回填表单）；文件缺失或解析失败时为空数组。
+	Rules P1Rules `json:"rules"`
+	// RulesError 是规则解析失败的原因（读取失败 / 文件被手工改动到不可反解 / 两文件不一致）。
+	// 只读查询不因此返回协议错误：status 仍 200，只有 rules 为空。
+	RulesError string `json:"rules_error,omitempty"`
 	// ConfigValid 表示 nginx -T 通过（配置可解析且 dump 可读）。
 	ConfigValid bool `json:"config_valid"`
 	// Summary 是一句话结论（给 UI 直接展示）。
@@ -293,12 +321,14 @@ func (r *Runtime) p1Status() P1StatusResult {
 		Maps:         P1FragmentStatus{Path: P1MapsPath},
 		Server:       P1FragmentStatus{Path: P1ServerPath},
 		Summary:      "P1 状态未知",
+		Rules:        emptyP1Rules(),
 	}
-	_, mapsStatus, mapsErr := loadP1Fragment(r.env, P1MapsPath, P1MapsMarker)
+	mapsState, mapsStatus, mapsErr := loadP1Fragment(r.env, P1MapsPath, P1MapsMarker)
 	result.Maps = mapsStatus
-	_, serverStatus, serverErr := loadP1Fragment(r.env, P1ServerPath, P1ServerMarker)
+	serverState, serverStatus, serverErr := loadP1Fragment(r.env, P1ServerPath, P1ServerMarker)
 	result.Server = serverStatus
 	result.Pair = p1Pair(mapsStatus.Exists, serverStatus.Exists)
+	result.Rules, result.RulesError = p1StatusRules(mapsState, serverState, mapsErr, serverErr)
 	if mapsErr != nil {
 		result.Hint = "读取声明面失败：" + p1ErrText(mapsErr) + "；请确认内核以 root 运行且片段属主为 root:root（例：ls -l " + P1MapsPath + "）"
 	}

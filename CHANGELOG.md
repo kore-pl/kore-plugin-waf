@@ -1,3 +1,31 @@
+## 0.9.0 — 2026-12-01
+
+### 新增（WAF L7 P1 状态规则回读 · task-76）
+
+- `l7.p1Status` / `waf.l7.p1Status` 新增 `rules`（`uaPatterns` / `blockScanners` / `refererAllow`）
+  与 `rules_error`：**纯只读**解析已落盘的两份 canonical 片段（`kore-waf-p1-maps.conf` /
+  `kore-waf-p1-server.inc`），回读结果与 `p1Enable` 入参逐字一致（顺序与字面量均不变；
+  目录扫描前缀从转义 pattern 反解，并用渲染器回渲染逐字校验）。前端据此在加载状态时回填
+  表单（用户已改动则不覆盖），刷新/换页后不再丢规则。
+- 解析失败只降级、不返回协议错误：两份文件缺失 → `rules` 三个空数组，配对状态仍由 `pair`
+  表达；读取失败 / 文件被手工改到不可反解 / 两文件规则不一致 → `rules` 空 + `rules_error`，
+  `status` 仍 200。`enabled` 判据不变（仍是四道门），解析失败不改写生效判定。
+- 两文件交叉校验：声明面的 `$kore_waf_ua_block` / `$kore_waf_scan_block` map 与执行面的
+  对应 `if` 必须同时出现或同时缺席，避免「规则只落一半」被当成完整规则回填。
+- **版本 bump 原因**：新增返回字段（向后兼容），按 minor 0.8.2 → 0.9.0；`size_bytes` 随
+  `make dist` 实测回填。
+
+### 测试
+
+- 新增 `TestP1StatusRulesAfterEnable`：启用写入后 `p1Status.rules` 与入参逐字一致（含顺序）。
+- 新增 `TestP1StatusRulesWhenFilesMissingOrPartial`：文件缺失 / 只有一份时 `rules` 为空数组
+  （JSON `[]` 而非 `null`）且 `pair` 正确。
+- 新增 `TestP1StatusRulesParseFailureIsNotProtocolError` 与 `TestParseP1RulesErrors`：解析失败
+  不崩溃、只降级；覆盖 marker 缺失、非 canonical 指令、坏 pattern、返回码被改、防盗链不成对、
+  两文件不一致。
+- 新增 `TestP1StatusRulesWithoutChannel`：root 通道缺失时规则仍可从磁盘只读回读。
+- `GOWORK=off go test -count=1 ./...` 全绿；`make dist` 连跑两次 sha256 一致。
+
 ## 0.8.2 — 2026-12-01
 
 ### 修复（G-33 A3 可用性文案 · task-71）
