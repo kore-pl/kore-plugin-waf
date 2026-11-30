@@ -50,9 +50,13 @@ func newRootActionClient() *rootActionClient {
 }
 
 // rootActionRequest / rootActionResponse / rootActionError 是通道的 JSON 契约。
+//
+// Content 只用于 file_write 动作（受控写）：exec 动作携带正文会被内核拒绝，因此这里
+// 用 omitempty，只在 WriteFile 里填。
 type rootActionRequest struct {
 	ActionID string   `json:"action_id"`
 	Args     []string `json:"args,omitempty"`
+	Content  string   `json:"content,omitempty"`
 }
 
 type rootActionResponse struct {
@@ -75,42 +79,66 @@ type rootActionError struct {
 // 退出码非 0 不是 error：那是命令自己的结果（nft 在对象不存在时退出 1），由方法面
 // 按语义判断；只有「内核拒绝」「传输失败」才返回 error。
 func (c *rootActionClient) Call(actionID string, args []string) (wafop.RootActionOutput, error) {
-	body, err := json.Marshal(rootActionRequest{ActionID: actionID, Args: args})
+	result, err := c.post(rootActionRequest{ActionID: actionID, Args: args})
 	if err != nil {
-		return wafop.RootActionOutput{}, fmt.Errorf("序列化 root-action 请求失败：%w", err)
+		return wafop.RootActionOutput{}, err
+	}
+	return wafop.RootActionOutput{
+		Stdout: []byte(result.Stdout), Stderr: []byte(result.Stderr), ExitCode: result.ExitCode,
+	}, nil
+}
+
+// WriteFile 经受控写类目落盘一个片段（file_write：单层文件名 + 正文）。
+//
+// 目录、权限、内容策略都由内核按 info.json 的 file_write 声明与协议类目决定，插件
+// **不能**自报路径；这里只传文件名与正文，避免出现第二条注入面。
+func (c *rootActionClient) WriteFile(actionID, name string, content []byte) error {
+	_, err := c.post(rootActionRequest{ActionID: actionID, Args: []string{name}, Content: string(content)})
+	return err
+}
+
+// DeleteFile 经受控删除类目删掉一个片段（file_delete：只有单层文件名，无正文）。
+func (c *rootActionClient) DeleteFile(actionID, name string) error {
+	_, err := c.post(rootActionRequest{ActionID: actionID, Args: []string{name}})
+	return err
+}
+
+// post 是通道请求的公共 HTTP 层：序列化 → UDS → 解析协议错误 / 结果。
+func (c *rootActionClient) post(payload rootActionRequest) (rootActionResponse, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return rootActionResponse{}, fmt.Errorf("序列化 root-action 请求失败：%w", err)
 	}
 	req, err := http.NewRequest(http.MethodPost,
 		"http://kore/api/v1/plugins/"+c.pluginID+"/root-action", strings.NewReader(string(body)))
 	if err != nil {
-		return wafop.RootActionOutput{}, fmt.Errorf("构造 root-action 请求失败：%w", err)
+		return rootActionResponse{}, fmt.Errorf("构造 root-action 请求失败：%w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return wafop.RootActionOutput{}, fmt.Errorf("调用内核 root-action 失败：%w", err)
+		return rootActionResponse{}, fmt.Errorf("调用内核 root-action 失败：%w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return wafop.RootActionOutput{}, fmt.Errorf("读取 root-action 响应失败：%w", err)
+		return rootActionResponse{}, fmt.Errorf("读取 root-action 响应失败：%w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		var protocolErr rootActionError
 		if json.Unmarshal(raw, &protocolErr) == nil && protocolErr.Code != "" {
-			return wafop.RootActionOutput{}, &wafop.ChannelError{
+			return rootActionResponse{}, &wafop.ChannelError{
 				Code: protocolErr.Code, Message: protocolErr.Message, Hint: protocolErr.Detail,
 			}
 		}
-		return wafop.RootActionOutput{}, fmt.Errorf("内核 root-action 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return rootActionResponse{}, fmt.Errorf("内核 root-action 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var result rootActionResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return wafop.RootActionOutput{}, fmt.Errorf("解析 root-action 响应失败：%w", err)
+		return rootActionResponse{}, fmt.Errorf("解析 root-action 响应失败：%w", err)
 	}
-	return wafop.RootActionOutput{
-		Stdout: []byte(result.Stdout), Stderr: []byte(result.Stderr), ExitCode: result.ExitCode,
-	}, nil
+	return result, nil
 }
 
 // rootActionFunc 在客户端可用时返回方法面的调用面；nil 表示内核未注入通道。
@@ -120,4 +148,13 @@ func rootActionFunc() wafop.RootActionFunc {
 		return nil
 	}
 	return client.Call
+}
+
+// l7Channel 在客户端可用时返回 CC 防护的宿主通道（nginx 动作 + 受控写 / 受控删）。
+func l7Channel() wafop.L7Channel {
+	client := newRootActionClient()
+	if client == nil {
+		return wafop.L7Channel{}
+	}
+	return wafop.L7Channel{Run: client.Call, Write: client.WriteFile, Delete: client.DeleteFile}
 }

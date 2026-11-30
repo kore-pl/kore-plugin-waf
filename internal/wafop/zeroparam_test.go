@@ -42,7 +42,7 @@ func TestToggleZeroParamWriteReachesExecutionPlane(t *testing.T) {
 	if len(root.calls) == 0 {
 		t.Fatal("执行平面未触达：fake root-action 通道没有任何调用记录")
 	}
-	if !containsAction(root.actions, ActionNftInitTable) || !containsAction(root.actions, ActionNftModeObserve) {
+	if !containsAction(root.actions, ActionNftInit) || !containsAction(root.actions, ActionNftModeObserve) {
 		t.Fatalf("执行平面未下发 observe 规则集：%v", root.actions)
 	}
 	if !containsAction(root.actions, ActionNftList) {

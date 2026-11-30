@@ -2,18 +2,20 @@
 
 语言：[简体中文](docs/DETAIL.md) · [English](docs/DETAIL.en.md) · [Español](docs/DETAIL.es.md) · [Français](docs/DETAIL.fr.md) · [Deutsch](docs/DETAIL.de.md) · [Русский](docs/DETAIL.ru.md) · [Português](docs/DETAIL.pt.md)
 
-WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面**）：
-两层职责分开——**引擎层**只读探测宿主已装的 WAF 引擎（modsecurity / naxsi / coraza / crowdsec）并统计规则、解析拦截日志；
+WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面 + L7 CC 防护**）：
+三层职责分开——**引擎层**只读探测宿主已装的 WAF 引擎（modsecurity / naxsi / coraza / crowdsec）并统计规则、解析拦截日志；
 **数据面**由 kore 自己用 `nft` 落地（封禁集合 / SYN 扫描限速 / 单 IP 并发上限），支持 `observe`（只记录）与 `enforce`（阻断）切换，
-以及 **宽松 / 标准 / 严格** 三档防护等级（0.5.0 起：等级只调整内置防护覆盖面，复用同一套 root 动作）。
-本仓**不内置任何 WAF 引擎**，也**不在插件进程里 exec nft**：一切写操作都经 ADR-0018 的 root-action 通道（ADR-0022 锁死命令形状）。
+以及 **宽松 / 标准 / 严格** 三档防护等级（0.5.0 起：等级只调整内置防护覆盖面，复用同一套 root 动作）；
+**L7 层（0.7.0 起）** 写一个 http 上下文的 nginx 片段 `kore-waf-cc.conf` 做全站 CC 限速（`limit_req`），
+写入走受控写类目 `nginx.waf.conf.d`（内容策略 `nginx.waf.v1`，ADR-0062），并依次过 `nginx -t` / `nginx -T` marker / `nginx -s reload`，任一步失败按操作前内容回滚。
+本仓**不内置任何 WAF 引擎**，也**不在插件进程里 exec nft / nginx**：一切写操作与宿主命令都经 ADR-0018 的 root-action 通道（ADR-0022 锁死命令形状）。
 
-- 协议：`kore.plugin.v1`，`lifecycle=lazy`，`depth_level=basic`
-- 能力：`system:read` + `system:admin`（写方法 `waf.ban` / `waf.unban` / `waf.toggle` / `waf.config.set` / `waf.rule.add` / `waf.rule.remove` / `waf.rule.toggle` 走 admin）
-- 提权：声明 `requires_root: true` + **12 个 `root_actions`**（全为 nft 语句，全部 `irreversible:false`——都能反向操作）
+- 协议：`kore.plugin.v1`，`lifecycle=lazy`，`depth_level=production`
+- 能力：`system:read` + `system:admin`（写方法 `waf.ban` / `waf.unban` / `waf.toggle` / `waf.config.set` / `waf.rule.add` / `waf.rule.remove` / `waf.rule.toggle` / `waf.l7.enable` / `waf.l7.disable` 走 admin）
+- 提权：声明 `requires_root: true` + **16 个 `root_actions`**（nft / nginx 执行 + 受控写 / 删，全部 `irreversible:false`——都能反向操作；数量受协议 16 条上限约束）
 - 场景标签：`sec`
 
-## 1. 方法面（10 个业务方法 + 配置契约）
+## 1. 方法面（WAF / nft 方法 + 配置契约 + L7 CC 防护）
 
 | 方法 | 入参 | 结果要点 |
 | --- | --- | --- |
@@ -28,8 +30,13 @@ WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面**）：
 | `waf.rule.remove` | `{name}` | `{applied, dry_run, op:"remove", rule, chain[]}`：内置 4 条规则不可删（`E_INVALID`，改用 `rule.toggle`） |
 | `waf.rule.toggle` | `{name, enabled:true\|false}` | `{applied, dry_run, op:"toggle", rule, chain[]}`：内置按模板重建 / 删除，自定义按登记参数重建；幂等 |
 | `waf.config.get` / `waf.config.set` | `{}` / `{values}` | 契约见 [docs/PLUGIN-CONFIG.md](https://github.com/pengtang1024/kore/blob/main/docs/PLUGIN-CONFIG.md)，字段见 §5 |
+| `l7.status`（`waf.l7.status`） | `{}` | 片段存在性 / sha256 / marker / `rate·burst·status` + `nginx -T` 是否含 `kore-waf-cc` + `enabled`（片段存在且 dump 含 marker）；无通道时 `available=false` + hint，不报协议错误 |
+| `l7.enable`（`waf.l7.enable`） | `{rate:1..1000, burst?:1..1000, status?:429\|503, confirm:true}` | 渲染 `kore-waf-cc.conf` → 受控写 → `nginx -t` → `nginx -T` 查 marker → `nginx -s reload`；任一步失败按操作前内容回滚；结果 `applied / verified / enabled / steps[]` |
+| `l7.disable`（`waf.l7.disable`） | `{confirm:true}` | 受控删片段 → `nginx -t` → `nginx -s reload`；失败回滚；片段本不存在时幂等成功（`already_disabled=true`） |
 
 `waf.<verb>` 与裸 `<verb>` 都接受；`waf.blockLog` 是 `waf.logs` 的兼容别名（0.1.x 客户端不炸）。
+L7 方法同时接受 `waf.l7.*`（协议 method_capabilities 的 `<id>.<action>` 形态）与裸 `l7.*`；
+CC 片段固定为 `/etc/nginx/conf.d/kore-waf-cc.conf`，只写这一个文件、不碰 nft 数据面与宿主其它 conf。
 `waf.rule.*` 需要 root-action 通道（`nft-add-rule` / `nft-delete-rule`），无通道时 `E_NEED_ROOT`；
 `name` 只允许小写字母 / 数字 / `-` / `_`（1–32），`expr` 只接受白名单匹配器（`ip saddr`、`ip6 saddr`、`tcp dport`、`udp dport`、`ct state`、`tcp flags syn`），
 其余一律 `E_UNSUPPORTED` + hint（不把用户输入当 nft 语法）；内置 4 条只能停用不能删除，**停用状态记在插件进程内**（插件重启后按默认全开）。

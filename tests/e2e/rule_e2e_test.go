@@ -68,7 +68,7 @@ func findRule(chain []chainRuleView, name string) (chainRuleView, bool) {
 // 0.4.5 的变更只有元数据（depth_level production→basic + 版本 bump，见 CHANGELOG「零代码变更」），
 // 所以这里断言的不是「新功能」，而是「这次元数据变更没有让插件加载/方法面退化」：
 //   - 真实二进制能起、kore.hello 能被接受、内嵌 manifest 版本与 info.json 一致；
-//   - info.json 声明的 12 个方法全部落到实现上（不是 E_NOTFOUND）；
+//   - info.json 声明的 15 个方法全部落到实现上（不是 E_NOTFOUND）；
 //   - 未声明的方法必须是 E_NOTFOUND（证明分发表是白名单，不是「什么都放行」）。
 //
 // 不断言业务语义——那是下面 rule.* 用例的事；也不为凑数构造断言。
@@ -80,8 +80,8 @@ func TestPluginLoadsAndDeclaredMethodsDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读 info.json: %v", err)
 	}
-	if len(raw.MethodCapabilities) != 12 {
-		t.Fatalf("info.json 声明方法数 = %d，期望 12", len(raw.MethodCapabilities))
+	if len(raw.MethodCapabilities) != 15 {
+		t.Fatalf("info.json 声明方法数 = %d，期望 15", len(raw.MethodCapabilities))
 	}
 
 	// 每个声明方法都要落到实现：用最小合法参数调用，只断言「不是未知方法」。
@@ -99,6 +99,10 @@ func TestPluginLoadsAndDeclaredMethodsDispatch(t *testing.T) {
 		"waf.rule.add":    `{}`,
 		"waf.rule.remove": `{}`,
 		"waf.rule.toggle": `{}`,
+		// L7：写方法用空参数触发参数/确认校验，不制造副作用。
+		"waf.l7.status":  `{}`,
+		"waf.l7.enable":  `{}`,
+		"waf.l7.disable": `{}`,
 	}
 	for method := range raw.MethodCapabilities {
 		params, ok := paramsFor[method]

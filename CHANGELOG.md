@@ -1,3 +1,19 @@
+## 0.7.0 — 2026-11-30
+
+### 新增（L7 CC 防护后端 · P0）
+
+- **`l7.status` / `l7.enable` / `l7.disable`（同时接受 `waf.l7.*`）**：把全站 CC 限速落到站点 nginx。`l7.enable` 按 `rate 1..1000`（必填）、`burst 1..1000`（可选）、`status 429|503`（缺省 503）渲染 `kore-waf-cc.conf`，经受控写类目 `nginx.waf.conf.d`（内容策略 `nginx.waf.v1`，ADR-0062）写 `/etc/nginx/conf.d/`，随后依次过 `nginx -t`（语法门）→ `nginx -T` 的 dump 里必须出现 `kore-waf-cc`（生效性门）→ `nginx -s reload`；任一步失败按进入前的片段内容回滚（原来没有就受控删除），运行中的 nginx 保持旧配置。`l7.disable` 受控删片段 + `-t` + reload，失败写回；片段本不存在时幂等成功。`l7.status` 报片段存在性 / sha256 / marker / 参数 + `nginx -T` 是否含 `kore-waf-cc` + `enabled`（片段存在且 dump 含 marker 才算真正生效）。
+- **`info.json` 新增 5 条 root action**：`waf-conf-write`（file_write / `nginx.waf.conf.d` / target `/etc/nginx/conf.d/`）、`waf-conf-delete`（file_delete 同类别）、`nginx-test` / `nginx-dump` / `nginx-reload`（`nginx -t` / `-T` / `-s reload`，ADR-0022 既有形状，不改内核）。
+- **root action 预算整理**：协议 `root_actions` 上限 16 条，原 14 条 + L7 5 条会超限。把 4 条 nft 初始化动作（`nft-init-table` / `-set4` / `-set6` / `-chain`）合并为 1 条 `nft-init` 批处理语句（nft 语句逐字不变、只改调用粒度；nft 对同定义对象 `add` 幂等，1.1.6 私有 netns 实测），总数 16 条。nft 规则、集合、阈值与模式逻辑零改动。
+- **能力声明**：`method_capabilities` 增 `waf.l7.status`（`system:read`）、`waf.l7.enable` / `waf.l7.disable`（`system:admin`，方法内强制 `confirm=true`）；`requires_kore` 下界抬到 `>=0.1.1`（file_write / file_delete 通道）。
+- **文档**：README 与 `docs/DETAIL.md` 增 L7 方法 / 门顺序 / 回滚口径，并订正 `depth_level` 与 root action 数量；七语言 DETAIL 未同步（残余风险见验收报告）。
+
+### 测试
+
+- 新增 `internal/wafop/l7_test.go`：渲染正 / 反例、参数越界与缺 confirm、启用四步顺序、`-t` / 生效性门 / reload 三类失败回滚、关闭顺序与幂等、状态降级；全部用假 L7 通道 + 内存文件系统，不启真实 nginx、不碰宿主。
+- 涟漪：`tests/e2e` 的声明方法数 12→15 并补 L7 调用；`rootactions_schema_test.go` 增 file_write / file_delete 本地镜像校验（本仓 SDK v0.1.5 早于新字段发布，内核侧另用当前 SDK 复验）。
+- 版本 bump 原因：新增方法 + root action + info.json 内容变化会改变 dist sha 与能力面，属 feat → minor（0.6.0 → 0.7.0）。
+
 ## 0.6.0 — 2026-11-30
 
 ### 新增（深度等级升级 · production）

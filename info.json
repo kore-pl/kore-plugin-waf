@@ -1,7 +1,7 @@
 {
   "id": "waf",
   "name": "WAF 插件",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "protocol": "kore.plugin.v1",
   "lifecycle": "lazy",
   "depth_level": "production",
@@ -22,10 +22,13 @@
     "waf.config.set": "system:admin",
     "waf.rule.add": "system:admin",
     "waf.rule.remove": "system:admin",
-    "waf.rule.toggle": "system:admin"
+    "waf.rule.toggle": "system:admin",
+    "waf.l7.status": "system:read",
+    "waf.l7.enable": "system:admin",
+    "waf.l7.disable": "system:admin"
   },
   "triggers": [],
-  "requires_kore": ">=0.1.0 <0.2.0",
+  "requires_kore": ">=0.1.1 <0.2.0",
   "resources": {
     "memory_mb": 6,
     "cpu_quota": "15%",
@@ -36,48 +39,24 @@
   "scenario_tags": [
     "sec"
   ],
-  "size_bytes": 2947692,
+  "size_bytes": 2965511,
   "requires_root": true,
   "root_actions": [
     {
-      "id": "nft-init-table",
+      "id": "nft-init",
       "argv": [
         "nft",
-        "add table inet kore_waf"
-      ],
-      "timeout_s": 15,
-      "irreversible": false,
-      "description": "建 kore 自有 nft 表 kore_waf（已存在视为成功；只动 kore_ 前缀的表）"
-    },
-    {
-      "id": "nft-init-set4",
-      "argv": [
-        "nft",
-        "add set inet kore_waf banned4 { type ipv4_addr ; flags interval,timeout ; }"
-      ],
-      "timeout_s": 15,
-      "irreversible": false,
-      "description": "建 IPv4 封禁集合 banned4（interval 支持 CIDR，timeout 支持临时封禁）"
-    },
-    {
-      "id": "nft-init-set6",
-      "argv": [
-        "nft",
-        "add set inet kore_waf banned6 { type ipv6_addr ; flags interval,timeout ; }"
-      ],
-      "timeout_s": 15,
-      "irreversible": false,
-      "description": "建 IPv6 封禁集合 banned6（interval 支持 CIDR，timeout 支持临时封禁）"
-    },
-    {
-      "id": "nft-init-chain",
-      "argv": [
-        "nft",
+        "add table inet kore_waf",
+        ";",
+        "add set inet kore_waf banned4 { type ipv4_addr ; flags interval,timeout ; }",
+        ";",
+        "add set inet kore_waf banned6 { type ipv6_addr ; flags interval,timeout ; }",
+        ";",
         "add chain inet kore_waf input { type filter hook input priority -10 ; policy accept ; }"
       ],
-      "timeout_s": 15,
+      "timeout_s": 30,
       "irreversible": false,
-      "description": "建挂在 input 的 base chain（priority -10，policy accept：只丢命中规则的包）"
+      "description": "建 kore 自有 nft 表 / 封禁集合 / input 链（一条批处理；只动 kore_ 前缀对象，已存在视为成功）"
     },
     {
       "id": "nft-mode-observe",
@@ -204,6 +183,57 @@
       "timeout_s": 15,
       "irreversible": false,
       "description": "按 handle 删除 input 链上的规则（handle 为正整数）"
+    },
+    {
+      "id": "waf-conf-write",
+      "file_write": {
+        "prefix_class": "nginx.waf.conf.d",
+        "mode": "0644",
+        "content_policy": "nginx.waf.v1"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控写 WAF 的 CC 限速片段 kore-waf-cc.conf（类目 nginx.waf.conf.d / 内容策略 nginx.waf.v1；参数：args[0] 文件名、content 正文）"
+    },
+    {
+      "id": "waf-conf-delete",
+      "file_delete": {
+        "prefix_class": "nginx.waf.conf.d"
+      },
+      "writes_host": true,
+      "target": "/etc/nginx/conf.d/",
+      "description": "受控删除 WAF 的 CC 限速片段 kore-waf-cc.conf（删前内核强制备份，失败即中止；参数：args[0] 文件名）"
+    },
+    {
+      "id": "nginx-test",
+      "argv": [
+        "nginx",
+        "-t"
+      ],
+      "timeout_s": 15,
+      "irreversible": false,
+      "description": "nginx 配置语法检查（-t；只读，不改配置）"
+    },
+    {
+      "id": "nginx-dump",
+      "argv": [
+        "nginx",
+        "-T"
+      ],
+      "timeout_s": 15,
+      "irreversible": false,
+      "description": "打印完整 nginx 配置并做语法检查（-T；用于确认 WAF 片段真的被 include）"
+    },
+    {
+      "id": "nginx-reload",
+      "argv": [
+        "nginx",
+        "-s",
+        "reload"
+      ],
+      "timeout_s": 30,
+      "irreversible": false,
+      "description": "热重载 nginx 配置（-s reload；不中断现有连接）"
     }
   ]
 }

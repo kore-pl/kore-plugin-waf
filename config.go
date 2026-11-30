@@ -120,6 +120,7 @@ func loadConfig() (config, error) {
 		Env:        wafop.OSEnvironment(),
 		Settings:   settings,
 		RootAction: rootActionFunc(),
+		L7:         l7Channel(),
 	})
 	return cfg, nil
 }

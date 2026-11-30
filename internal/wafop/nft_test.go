@@ -57,26 +57,18 @@ func (f *fakeNft) Call(action string, args []string) (RootActionOutput, error) {
 		return RootActionOutput{ExitCode: 0}, nil
 	}
 	switch action {
-	case ActionNftInitTable:
-		if f.present {
+	case ActionNftInit:
+		_, set4 := f.sets[NftSetV4]
+		_, set6 := f.sets[NftSetV6]
+		if f.present && set4 && set6 && f.chain {
 			return alreadyExists(), nil
 		}
 		f.present = true
-	case ActionNftInitSet4, ActionNftInitSet6:
-		name := NftSetV4
-		if action == ActionNftInitSet6 {
-			name = NftSetV6
+		if !set4 {
+			f.sets[NftSetV4] = []NftElement{}
 		}
-		if _, ok := f.sets[name]; ok {
-			return alreadyExists(), nil
-		}
-		if !f.present {
-			return RootActionOutput{ExitCode: 1, Stderr: []byte("Error: No such file or directory")}, nil
-		}
-		f.sets[name] = []NftElement{}
-	case ActionNftInitChain:
-		if f.chain {
-			return alreadyExists(), nil
+		if !set6 {
+			f.sets[NftSetV6] = []NftElement{}
 		}
 		f.chain = true
 	case ActionNftModeEnforce:
@@ -299,8 +291,8 @@ func TestNftEnsureIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首次初始化失败：%v", err)
 	}
-	if len(steps) != 4 || !allOK(steps) {
-		t.Fatalf("首次初始化应有四步全成功：%+v", steps)
+	if len(steps) != len(initActions) || !allOK(steps) {
+		t.Fatalf("首次初始化应有 %d 步全成功：%+v", len(initActions), steps)
 	}
 	if !root.present || !root.chain {
 		t.Fatalf("表/链未建立：present=%v chain=%v", root.present, root.chain)
@@ -337,8 +329,8 @@ func TestNftApplyModeEnforceObserveOff(t *testing.T) {
 	if result.PreviousMode != ModeOff {
 		t.Fatalf("前态应为 off：%+v", result.PreviousMode)
 	}
-	// 表不存在时应先初始化（init 四个动作 + 模式动作）。
-	if !containsAction(root.actions, ActionNftInitTable) || !containsAction(root.actions, ActionNftModeEnforce) {
+	// 表不存在时应先初始化（nft-init 批处理 + 模式动作）。
+	if !containsAction(root.actions, ActionNftInit) || !containsAction(root.actions, ActionNftModeEnforce) {
 		t.Fatalf("应先初始化再下发规则：%v", root.actions)
 	}
 

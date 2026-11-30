@@ -63,13 +63,14 @@ const (
 // 封禁/解封动作 id（info.json 必须逐字一致；v4/v6 分成不同动作是因为
 // argv 是**固定数组**，集合名不能作为运行时参数替换）。
 const (
-	// ActionNftInitTable 建 kore_waf 表。
-	ActionNftInitTable = "nft-init-table"
-	// ActionNftInitSet4 / ActionNftInitSet6 建封禁集合。
-	ActionNftInitSet4 = "nft-init-set4"
-	ActionNftInitSet6 = "nft-init-set6"
-	// ActionNftInitChain 建 input base chain。
-	ActionNftInitChain = "nft-init-chain"
+	// ActionNftInit 建 kore_waf 表 / 封禁集合 / input 链（一条 nft 批处理语句）。
+	//
+	// 为什么是一条而不是 0.6.0 的四条：协议 root_actions 上限 16 条，本插件原有 14 条，
+	// L7（CC 防护）新增受控写 / 受控删 / nginx -t / -T / -s reload 共 5 条 → 必须给
+	// 初始化动作腾出预算。四条 init 的 nft 语句逐字不变、合并进一次 nft 调用；nft 对
+	// 同定义的 `add table/set/chain` 幂等（1.1.6 实测 exit 0），旧版返回 File exists 时
+	// 仍沿用既有容忍 + 回读逻辑。
+	ActionNftInit = "nft-init"
 	// ActionNftModeObserve / ActionNftModeEnforce 重装规则集。
 	ActionNftModeObserve = "nft-mode-observe"
 	ActionNftModeEnforce = "nft-mode-enforce"
@@ -85,8 +86,8 @@ const (
 	ActionNftList = "nft-list"
 )
 
-// initActions 是建表/集合/链的顺序清单（建链依赖表存在）。
-var initActions = []string{ActionNftInitTable, ActionNftInitSet4, ActionNftInitSet6, ActionNftInitChain}
+// initActions 是建表/集合/链的顺序清单（一条批处理动作，建链依赖表在事务内先建）。
+var initActions = []string{ActionNftInit}
 
 // NftStep 是一步 root-action 的执行结果（对用户可见，便于定位失败在哪一步）。
 type NftStep struct {

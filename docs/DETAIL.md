@@ -2,17 +2,19 @@
 
 ## 它做什么
 
-WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面**）：两层职责分开——**引擎层**只读探测宿主
+WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面 + L7 CC 防护**）：三层职责分开——**引擎层**只读探测宿主
 已装的 WAF 引擎（modsecurity / naxsi / coraza / crowdsec）并统计规则、解析拦截日志；**数据面**
 由 kore 自己用 `nft` 落地（封禁集合 / SYN 扫描限速 / 单 IP 并发上限），支持 `observe`（只记录）
-与 `enforce`（阻断）切换，以及宽松 / 标准 / 严格三档防护等级（0.5.0 起）。本仓**不内置任何 WAF
-引擎**，也**不在插件进程里 exec nft**：一切写操作都经 ADR-0018 的 root-action 通道（ADR-0022 锁死命令形状）。
+与 `enforce`（阻断）切换，以及宽松 / 标准 / 严格三档防护等级（0.5.0 起）；**L7 层**（0.7.0 起）写
+`/etc/nginx/conf.d/kore-waf-cc.conf` 做全站 CC 限速（`limit_req`），写入走受控写类目
+`nginx.waf.conf.d`（内容策略 `nginx.waf.v1`，ADR-0062）。本仓**不内置任何 WAF 引擎**，也**不在
+插件进程里 exec nft / nginx**：一切写操作与宿主命令都经 ADR-0018 的 root-action 通道（ADR-0022 锁死命令形状）。
 
-- 协议：`kore.plugin.v1`，`lifecycle=lazy`，深度等级 `basic`；能力 `system:read` + `system:admin`。
-- 提权：声明 `requires_root: true` + 12 个 `root_actions`（全为 nft 语句，`irreversible:false`，都能反向操作）。
+- 协议：`kore.plugin.v1`，`lifecycle=lazy`，深度等级 `production`；能力 `system:read` + `system:admin`。
+- 提权：声明 `requires_root: true` + 16 个 `root_actions`（nft / nginx 执行 + 受控写 / 删，`irreversible:false`，都能反向操作；受协议 16 条上限约束）。
 - 场景标签：`sec`；资源预算 6 MiB / 15% CPU / 16 pids。
 
-## 方法面（10 个业务方法）
+## 方法面（WAF / nft + L7 CC 防护）
 
 | 方法 | 入参 | 结果要点 |
 | --- | --- | --- |
@@ -25,10 +27,25 @@ WAF 管理插件（**L1.5+ · 引擎无关 + 真实 nft 数据面**）：两层�
 | `waf.bans` | `{limit?}` | 封禁列表与剩余超时 |
 | `waf.rule.add` / `remove` / `toggle` | 见 README | 受控匹配器白名单，写后 `nft -j list` 回读比对，不一致即回滚 |
 | `waf.config.get` / `set` | `{}` / `{values}` | 配置落盘 0600，下一次调用立即生效 |
+| `l7.status` / `waf.l7.status` | `{}` | 片段存在性 / 摘要 / marker / 参数 + `nginx -T` 是否含 `kore-waf-cc` + 是否真正生效 |
+| `l7.enable` / `waf.l7.enable` | `{rate, burst?, status?, confirm:true}` | 渲染 → 受控写 → `nginx -t` → `nginx -T` 查 marker → `nginx -s reload`；失败按操作前内容回滚 |
+| `l7.disable` / `waf.l7.disable` | `{confirm:true}` | 受控删片段 → `nginx -t` → `nginx -s reload`；失败回滚；本就不存在时幂等成功 |
 
 `waf.<verb>` 与裸 `<verb>` 都接受；`waf.blockLog` 是 `waf.logs` 的兼容别名。
 `name` 只允许小写字母 / 数字 / `-` / `_`（1–32），`expr` 只接受白名单匹配器（`ip saddr`、
 `ip6 saddr`、`tcp dport`、`udp dport`、`ct state`、`tcp flags syn`）；参数对象严格解码，拼错字段回 `E_INVALID`。
+
+## L7：CC 防护（0.7.0 起）
+
+只写一个 http 上下文的片段 `/etc/nginx/conf.d/kore-waf-cc.conf`，正文固定 3 条指令
+（`limit_req_zone $binary_remote_addr zone=kore_waf_cc:10m rate=<n>r/s;`、`limit_req zone=kore_waf_cc
+[burst=<n> nodelay];`、`limit_req_status <429|503>;`）+ 一行 marker 注释，满足 ADR-0062 的
+`nginx.waf.v1`（无块、≤8 指令、≥1 条 `limit_req`、zone 名 `kore_waf_` 前缀）。启用顺序是
+受控写 → `nginx -t`（语法门）→ `nginx -T`（生效性门：dump 里必须出现 `kore-waf-cc`）→
+`nginx -s reload`；任一步失败按进入前的片段内容回滚（原来没有就受控删除），运行中的 nginx
+保持旧配置。关闭只删这一个片段 + `-t` + reload，失败写回。**只碰 `kore-waf-cc.conf`**：不改
+nft 数据面、不改宿主其它 conf；全站按客户端 IP 限速，不支持按 URL / 按站点独立阈值（那需要
+server 级注入，属后续跨仓契约）。
 
 ## 引擎检测与规则计数
 

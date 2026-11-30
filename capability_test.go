@@ -17,9 +17,12 @@ import (
 
 // wafMethodCapabilities 是 waf 的方法级能力期望表（实现分派 + 读写分级）。
 //
-// 读类：status / rules / logs / bans / config.get；写类：toggle / ban / unban /
-// config.set / rule.add / rule.remove / rule.toggle。新增方法必须同时登记到这里，
-// 否则本测试会拒绝（防止「加了方法忘了声明能力」）。
+// 读类：status / rules / logs / bans / config.get / l7.status；写类：toggle / ban /
+// unban / config.set / rule.add / rule.remove / rule.toggle / l7.enable / l7.disable。
+// 新增方法必须同时登记到这里，否则本测试会拒绝（防止「加了方法忘了声明能力」）。
+//
+// 键的域必须是插件 id（协议 §3.1.2.1：method_capabilities 的键为 `<id>.<action>`），
+// 因此 L7 的能力键写作 `waf.l7.*`；方法分派同时接受 `waf.l7.*` 与裸 `l7.*`。
 var wafMethodCapabilities = map[string]string{
 	"waf.status":      "system:read",
 	"waf.rules":       "system:read",
@@ -33,6 +36,10 @@ var wafMethodCapabilities = map[string]string{
 	"waf.rule.add":    "system:admin",
 	"waf.rule.remove": "system:admin",
 	"waf.rule.toggle": "system:admin",
+	// L7（CC 防护）：状态只读；启用/关闭写宿主 nginx 配置，必须管理权限 + confirm。
+	"waf.l7.status":  "system:read",
+	"waf.l7.enable":  "system:admin",
+	"waf.l7.disable": "system:admin",
 }
 
 // privilegedCapabilities 是允许的能力集合：system: / net: / proc: 的 read/write 类，

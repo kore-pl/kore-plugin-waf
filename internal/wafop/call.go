@@ -19,6 +19,8 @@ type Options struct {
 	Settings Settings
 	// RootAction 是内核 root-action 通道；nil 表示通道不可用（非 root 且无内核注入）。
 	RootAction RootActionFunc
+	// L7 是 CC 防护专用的宿主通道（nginx 动作 + 受控写 / 受控删）；零值表示不可用。
+	L7 L7Channel
 }
 
 // Runtime 是 waf 方法面的执行体：方法分发 + 参数校验 + 引擎操作。
@@ -26,6 +28,7 @@ type Runtime struct {
 	env      Environment
 	settings Settings
 	root     RootActionFunc
+	l7       L7Channel
 	registry *ruleRegistry
 	// mu 保护 dataMode / dataLevel：方法面可能被并发调用（插件 socket 上是并发请求），
 	// 这两个值只记录「最近一次成功下发的模式与等级」，供规则重建时保持形态。
@@ -54,7 +57,7 @@ func New(opts Options) *Runtime {
 	if len(settings.RulesDirs) == 0 {
 		settings.RulesDirs = nil
 	}
-	return &Runtime{env: defaultEnvironment(opts.Env), settings: settings, root: opts.RootAction}
+	return &Runtime{env: defaultEnvironment(opts.Env), settings: settings, root: opts.RootAction, l7: opts.L7}
 }
 
 // SetSettings 替换运行期配置（config.set 后立即生效，无需重启进程）。
@@ -93,6 +96,12 @@ func (r *Runtime) Call(method string, params json.RawMessage) (json.RawMessage, 
 		return r.callRuleRemove(params)
 	case "rule.toggle":
 		return r.callRuleToggle(params)
+	case "l7.status":
+		return r.callL7Status(params)
+	case "l7.enable":
+		return r.callL7Enable(params)
+	case "l7.disable":
+		return r.callL7Disable(params)
 	}
 	return nil, errNotFound(method)
 }
@@ -101,7 +110,10 @@ func (r *Runtime) Call(method string, params json.RawMessage) (json.RawMessage, 
 func businessVerb(method string) (string, bool) {
 	verb := strings.TrimPrefix(method, "waf.")
 	switch verb {
-	case "status", "rules", "logs", "blockLog", "toggle", "ban", "unban", "bans", "rule.add", "rule.remove", "rule.toggle":
+	case "status", "rules", "logs", "blockLog", "toggle", "ban", "unban", "bans",
+		"rule.add", "rule.remove", "rule.toggle",
+		// L7（CC 防护）方法：l7.status / l7.enable / l7.disable（也接受 waf.l7.* 形式）。
+		"l7.status", "l7.enable", "l7.disable":
 		if verb == "blockLog" {
 			return "logs", true
 		}
