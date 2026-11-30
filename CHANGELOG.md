@@ -1,3 +1,36 @@
+## 0.8.1 — 2026-12-01
+
+### 修复（WAF L7 P1 · task-63 真机 E2E 收敛）
+
+- **P0-2 覆盖度判据按真机事实重写**：`nginx -T` 对同一被 include 文件只输出 **1 段**（nginx
+  1.22.1 真机实测），原判据把 `.inc` 段数当 include 次数——2 个 site server 会误报 `2/1`，
+  第 3 道门返回 `E_UNSUPPORTED`，有 ≥2 个 vhost 的部署上 P1 完全不可启用。现改为：
+  `coverage.expected` = site 管理 vhost 的 `server {` 块数，`coverage.actual` = 这些 vhost 段内
+  `include /etc/nginx/conf.d/kore-waf-*.inc;` 行数；`.inc` 段数降为
+  `coverage.inc_sections` 辅助字段，不参与 `matched` 判据。手写 vhost（非 `kore-site-*.conf`）
+  的 include 不计入覆盖度，避免把非 site 管理的 server 算进来。
+- **P2-1**：`p1Status` 检测到重复 `$kore_waf_*` map 定义时给出 `error_code=E_CONFLICT`
+  （此前只写在 `summary`，UI 无法按错误码渲染冲突）。
+- **P2-3**：坏配置（`nginx -T` exit≠0）的 `p1Status` 由 `E_UNSUPPORTED` 改为 `E_UPSTREAM`，
+  与 `p1Enable` 第 2 道门（`nginx -t` exit≠0 → `E_UPSTREAM`）统一；「site 未升级 / 未重渲染」
+  仍是 `E_UNSUPPORTED`，调用方可区分「宿主配置坏」与「site 覆盖缺口」。
+- **P2-4**：回滚时对「操作前不存在且本次未落盘」的片段不再执行删除。此前对从未存在的
+  `.inc` 删除会被通用扩展名校验拒绝，导致 `reverted=false`，误导为「有残留未还原」。现在先
+  探测存在性，不存在即视为已还原，步骤 detail 标 `never_existed`。
+- **版本 bump 原因**：`info.json` / `manifest.json` 的 `version` 变化会改变 dist sha
+  （RELEASE §1：同一 `id@version` 只允许一个 sha），按 patch 0.8.0 → 0.8.1；无能力面变化。
+
+### 测试
+
+- 覆盖度矩阵：2/2 PASS、2/1 FAIL、0/2 FAIL；解析回归断言「2 个 site server 各 1 行 include +
+  同一 `.inc` 只有 1 段」判 2/2，并断言手写 vhost 的 include 不计入覆盖度。
+- `p1Enable` 新增 ≥2 server 端到端正例（2/2 通过第 3 道门并 reload）；`p1Status` 新增 2 server
+  生效正例。
+- 新增重复 map `E_CONFLICT`、坏配置 `p1Status` / 第 2 道门同码 `E_UPSTREAM`、以及「从未存在
+  文件回滚 `reverted=true` + `never_existed` 且不发删除动作」用例。
+- 原有四道门失败 / 回滚顺序断言全部保留；其中两处回滚调用序列按 P2-4 语义更新（不再对从未
+  落盘的文件发删除）。
+
 ## 0.8.0 — 2026-11-30
 
 ### 新增（WAF L7 P1 后端 · UA 黑名单 / 目录扫描 / 防盗链）

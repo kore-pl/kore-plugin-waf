@@ -78,11 +78,15 @@ type P1MarkerStatus struct {
 	Server bool `json:"server"`
 }
 
-// P1Coverage 是覆盖度（期望 = site vhost 的 server{} 块数，实际 = .inc 的 dump 段数）。
+// P1Coverage 是覆盖度（期望 = site vhost 的 server{} 块数，实际 = 这些 vhost 段内
+// 固定 include 行数）。
 type P1Coverage struct {
-	Expected int  `json:"expected"`
-	Actual   int  `json:"actual"`
-	Matched  bool `json:"matched"`
+	Expected int `json:"expected"`
+	Actual   int `json:"actual"`
+	// IncSections 是执行面 .inc 在 nginx -T 中出现的文件段数，仅作辅助排障字段：
+	// nginx 对同一被 include 文件只输出一段，段数不等于 include 次数（task-63 真机事实）。
+	IncSections int  `json:"inc_sections"`
+	Matched     bool `json:"matched"`
 }
 
 // P1StatusResult 是 l7.p1Status 的结果。
@@ -174,6 +178,8 @@ type p1StatusParams struct{}
 
 // p1FileState 是操作前的片段快照（enable 的回滚基线）。
 type p1FileState struct {
+	// Path 是片段绝对路径（回滚时探测「是否真的落过盘」，P2-4）。
+	Path    string
 	Content []byte
 	Exists  bool
 }
@@ -323,9 +329,16 @@ func (r *Runtime) p1Status() P1StatusResult {
 	result.Marker = P1MarkerStatus{Maps: info.MapsMarker, Server: info.ServerMarker}
 	result.Coverage = p1Coverage(info)
 	uniqueOK := p1CheckDumpUnique(info, nil) == nil
+	if !uniqueOK {
+		// P2-1：只读状态也要给协议错误码，UI 才能按 E_CONFLICT 渲染「map 变量冲突」，
+		// 而不是只能从 summary 文本里猜。只读查询本身仍返回 200，不升级成协议错误。
+		result.ErrorCode = pluginapi.E_CONFLICT
+	}
 	if output.ExitCode != 0 {
-		result.ErrorCode = pluginapi.E_UNSUPPORTED
-		result.Summary = "P1 未生效：nginx -T 未通过（配置本身不合法）"
+		// P2-3：与 p1Enable 第 2 道门（nginx -t exit≠0 → E_UPSTREAM）使用同一错误码，
+		// 让调用方把「宿主配置本身坏了」和「site 未升级」区分开（后者是 E_UNSUPPORTED）。
+		result.ErrorCode = pluginapi.E_UPSTREAM
+		result.Summary = "P1 状态未检测：nginx -T 未通过（与 p1Enable 第 2 道门同判据：配置本身不合法）"
 		result.Hint = "nginx -T 未通过，防护不会生效；请先修正 nginx 配置（例：nginx -t 查看具体错误）：" + firstLine(output.Stderr, output.Stdout)
 		return result
 	}
@@ -357,7 +370,7 @@ func p1StatusSummary(result P1StatusResult, uniqueOK bool) string {
 	case result.Coverage.Expected == 0:
 		return "P1 未生效：没有发现 site 管理的 vhost（覆盖度为 0）"
 	case !result.Coverage.Matched:
-		return fmt.Sprintf("P1 覆盖不完整：期望 %d 个 server 块，实际只有 %d 个执行面 include", result.Coverage.Expected, result.Coverage.Actual)
+		return fmt.Sprintf("P1 覆盖不完整：%d 个 server 块中只有 %d 个写了固定 include", result.Coverage.Expected, result.Coverage.Actual)
 	default:
 		return fmt.Sprintf("P1 已生效：声明面 + 执行面均在位，覆盖 %d 个 server 块", result.Coverage.Expected)
 	}
@@ -395,27 +408,27 @@ func loadP1Fragment(env Environment, filePath, marker string) (p1FileState, P1Fr
 	meta, err := env.Stat(filePath)
 	if err != nil {
 		if isNotExist(err) {
-			return p1FileState{}, status, nil
+			return p1FileState{Path: filePath}, status, nil
 		}
-		return p1FileState{}, status, err
+		return p1FileState{Path: filePath}, status, err
 	}
 	if meta.IsDir {
-		return p1FileState{}, status, NewOpError(OpFailed, filePath+" 是目录，不是片段文件")
+		return p1FileState{Path: filePath}, status, NewOpError(OpFailed, filePath+" 是目录，不是片段文件")
 	}
 	if meta.Size > p1MaxFragmentBytes {
-		return p1FileState{}, status, NewOpError(OpFailed, fmt.Sprintf("%s 大小 %d 超过片段上限 %d",
+		return p1FileState{Path: filePath}, status, NewOpError(OpFailed, fmt.Sprintf("%s 大小 %d 超过片段上限 %d",
 			filePath, meta.Size, p1MaxFragmentBytes))
 	}
 	content, err := env.ReadFile(filePath)
 	if err != nil {
-		return p1FileState{}, status, err
+		return p1FileState{Path: filePath}, status, err
 	}
 	sum := sha256.Sum256(content)
 	status.Exists = true
 	status.Size = int64(len(content))
 	status.SHA256 = hex.EncodeToString(sum[:])
 	status.MarkerPresent = strings.Contains(string(content), marker)
-	return p1FileState{Content: content, Exists: true}, status, nil
+	return p1FileState{Path: filePath, Content: content, Exists: true}, status, nil
 }
 
 // enableP1 执行启用流程；任一步失败按「执行面 → 声明面」还原并复核 -t，不 reload。
@@ -684,6 +697,15 @@ func (r *Runtime) p1RestoreFile(result *P1ApplyResult, name, writeAction, delete
 			return false
 		}
 		result.Steps = append(result.Steps, P1Step{Action: writeAction, OK: true, Detail: "已写回操作前的 " + name})
+		return true
+	}
+	// P2-4：操作前不存在 ≠ 本次一定写过。写入可能在内容门 / 通道就被拒（例如 `.inc`
+	// 被通用扩展名校验拒绝），文件从未落盘；此时「删除」不是必需的还原动作，先探测
+	// 一次，不存在就直接判定已还原（detail 标 never_existed），避免把「本就不存在」
+	// 报成回滚失败（reverted=false 会误导 UI 以为有残留）。
+	if _, err := r.env.Stat(previous.Path); err != nil && isNotExist(err) {
+		result.Steps = append(result.Steps, P1Step{Action: deleteAction, OK: true,
+			Detail: "从未存在（never_existed）：" + name + " 本次未落盘，无需删除"})
 		return true
 	}
 	if err := r.l7.Delete(deleteAction, name); err != nil && !isChannelNotFound(err) {
