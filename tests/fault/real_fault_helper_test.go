@@ -7,6 +7,7 @@ package fault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,6 +31,11 @@ const (
 	realCgroupMemoryMax = "32M"
 	// realCgroupMaxBytes 是 32 MiB 对应的 memory.max 字节数（用于核对限额确已生效）。
 	realCgroupMaxBytes = "33554432"
+
+	// realTimeoutRunnerContext / realTimeoutRunnerSleep 是真实超时用例的参数量：
+	// 子进程 sleep 5 充当 root-action runner，context 100ms 到点由 os/exec 杀进程并回收。
+	realTimeoutRunnerContext = 100 * time.Millisecond
+	realTimeoutRunnerSleep   = 5 * time.Second
 )
 
 // fakeNginxScript 是 nginx 替身：真实可执行脚本，只实现 P1 用到的 -t / -T / -s。
@@ -183,6 +189,10 @@ type realFaultChannel struct {
 	oomFirstTest  bool
 	enospcServer  bool
 
+	// 真实超时：第一次 nginx -t 换成「真实子进程 sleep 5 + context 上限」。
+	timeoutFirstTest bool
+	timeout          time.Duration
+
 	testCalls int
 
 	killPID    int
@@ -195,6 +205,11 @@ type realFaultChannel struct {
 	enospcAttempted bool
 	enospcDone      bool
 	enospcErr       error
+
+	timeoutPID     int
+	timeoutSignal  syscall.Signal
+	timeoutElapsed time.Duration
+	timeoutCtxErr  error
 }
 
 // newRealFaultChannel 构造接在真实环境上的通道。
@@ -218,6 +233,9 @@ func (c *realFaultChannel) run(actionID string, _ []string) (wafop.RootActionOut
 		}
 		if c.oomFirstTest && c.testCalls == 1 {
 			return c.runOOMTest()
+		}
+		if c.timeoutFirstTest && c.testCalls == 1 {
+			return c.runTimeoutTest()
 		}
 		return c.execFakeNginx("-t")
 	case wafop.ActionNginxDump:
@@ -247,6 +265,43 @@ func (c *realFaultChannel) execFakeNginx(args ...string) (wafop.RootActionOutput
 		}, nil
 	}
 	return wafop.RootActionOutput{ExitCode: -1}, fmt.Errorf("启动 nginx 替身失败（命令：%s）：%w", cmd.String(), err)
+}
+
+// runTimeoutTest 用真实子进程 sleep 5 充当 root-action runner：context 到点后由
+// os/exec 杀进程并 Wait 回收（ADR-0049：超时由 runner 自己回收进程组），再按内核
+// 提权动作超时的错误契约返回 E_UPSTREAM。超时来自真实的 context.DeadlineExceeded，
+// 不是进程内故障旗标。
+func (c *realFaultChannel) runTimeoutTest() (wafop.RootActionOutput, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sleep", fmt.Sprintf("%d", int(realTimeoutRunnerSleep/time.Second)))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		return wafop.RootActionOutput{ExitCode: -1},
+			fmt.Errorf("启动真实超时替身失败（命令：%s）：%w", cmd.String(), err)
+	}
+	c.timeoutPID = cmd.Process.Pid
+	waitErr := cmd.Wait()
+	c.timeoutElapsed = time.Since(start)
+	if waitErr == nil {
+		return wafop.RootActionOutput{ExitCode: 0, Stdout: stdout.Bytes()},
+			errors.New("sleep 5 在 context 超时前自行退出，无法证明真实超时")
+	}
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return wafop.RootActionOutput{ExitCode: -1, Stderr: stderr.Bytes()},
+			fmt.Errorf("替身子进程先于 context 退出（ctx=%v，err=%v）", ctx.Err(), waitErr)
+	}
+	c.timeoutCtxErr = ctx.Err()
+	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		c.timeoutSignal = status.Signal()
+	}
+	message := fmt.Sprintf("提权动作超时（%s），已 kill 整个进程组：%v", c.timeout, ctx.Err())
+	return wafop.RootActionOutput{ExitCode: -1, Stderr: []byte(message)},
+		&wafop.ChannelError{Code: pluginapi.E_UPSTREAM, Message: message,
+			Hint: "缩短操作范围或调大 timeout_s（≤300）后重试"}
 }
 
 // runKilledTest 启动真实替身进程，等它进入 sleep 后用 SIGKILL（kill -9）终止；
