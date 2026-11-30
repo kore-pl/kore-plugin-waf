@@ -1,7 +1,7 @@
 # WAF L7 · P1 规则设计（UA 黑名单 / 目录扫描 / 防盗链）
 
 > 状态: 设计稿（待 ADR-0068 转 accepted 后实施）· 归属: waf-p1-design（task-42）· 更新: 2026-11-30
-> 依据: [ADR-0068](../../docs/DECISIONS/0068-nginx-waf-v2-p1-rules.md)（proposed）、[ADR-0062](../../docs/DECISIONS/0062-nginx-waf-conf-d-category.md)（P0 CC）、[ADR-0028](../../docs/DECISIONS/0028-controlled-file-write.md)、[ADR-0052](../../docs/DECISIONS/0052-nginx-vhost-controlled-write.md)、[DESIGN-L7-CC](./DESIGN-L7-CC.md)
+> 依据: [ADR-0068](../../kore/docs/DECISIONS/0068-nginx-waf-v2-p1-rules.md)（proposed）、[ADR-0062](../../kore/docs/DECISIONS/0062-nginx-waf-conf-d-category.md)（P0 CC）、[ADR-0028](../../kore/docs/DECISIONS/0028-controlled-file-write.md)、[ADR-0052](../../kore/docs/DECISIONS/0052-nginx-vhost-controlled-write.md)、[DESIGN-L7-CC](./DESIGN-L7-CC.md)
 > 纪律: 本文件是**插件侧实现设计**，不替代 ADR；不动 P0 的 CC 链路（`kore-waf-cc.conf` / `nginx.waf.v1`）。
 
 ## 0. 一句话
