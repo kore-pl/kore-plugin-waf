@@ -127,13 +127,20 @@ MaxBytes:         32 KiB（远小于协议硬顶，CC 片段实测只需 ~400 �
 | --- | --- |
 | 结构 | **不允许任何块**（无 `server`/`location`/`if`）；顶层只允许叶子指令，总数 ≤8 |
 | 必需 | 至少 1 条 `limit_req`（否则片段无意义） |
-| `limit_req_zone` | 恰好 2–3 个 token：`<key> zone=<名>:<size> rate=<n>r/s\|<n>r/m`；`<key>` 只允许 `$binary_remote_addr`；`<名>` 必须 `kore_waf_` 前缀；`<size>` ≤ `16m`；`rate` 1..1000 |
+| `limit_req_zone` | 恰好 **3** 个参数（`<key>` / `zone=` / `rate=`；缺 `rate` 报 `invalid number of arguments`，故不是"2–3 个"）：`<key> zone=<名>:<size> rate=<n>r/s\|<n>r/m`；`<key>` 只允许 `$binary_remote_addr`；`<名>` 必须 `kore_waf_` 前缀；`<size>` ≤ `16m`；`rate` 1..1000 |
 | `limit_conn_zone` | `<key> zone=<名>:<size>`，同上约束 |
-| `limit_req` | `zone=<名>` + 可选 `burst=<1..1000>` + 可选 `nodelay`；`<名>` 必须已在本片段定义（同一文件的先定义后引用，自包含） |
-| `limit_conn` | `zone=<名> <1..10000>` |
-| `limit_req_status` / `limit_conn_status` | 只允许 429 / 503（默认 503） |
+| `limit_req` | `zone=<名>` + 可选 `burst=<1..1000>` + 可选 `nodelay`；`<名>` 必须已在本片段定义（同一文件的先定义后引用，自包含）。**注**：nginx 实测**不要求**这个顺序（同文件后定义、跨文件后定义都 `nginx -t` 通过，`ngx_shared_memory_add` 是先占位后填充），"自包含/先定义后引用"是我们**自己加的安全选择**（回滚=删一个文件），不是 nginx 语义限制——见附录 C |
+| `limit_conn` | `<zone名> <1..10000>`（**没有 `zone=` 前缀**——`zone=` 只属于 `limit_req_zone` / `limit_conn_zone` 定义侧，写成 `limit_conn zone=…` 会 `nginx -t` 失败，见下方订正说明） |
+| `limit_req_status` / `limit_conn_status` | 只允许 429 / 503（默认 503）。**注**：nginx 本身接受 400–599（`limit_req_status 200` 报 `value must be between 400 and 599`），429/503 是本策略的收窄，不是 nginx 限制 |
 | 显式拒绝（带理由） | `map` / `geo` / `if` / `server` / `location` / `upstream` / `proxy_*` / `root` / `alias` / `access_log` / `error_log` / `ssl_*` / `include` / `load_module` / Lua / njs / WebDAV 族（沿用 `DeniedNginxDirectives` 全集 + `deniedNginxPatterns` 的 4 个前缀族） |
 | 通用前置 | 复用 `ValidateFileWriteContent` 的公共前置：大小 / UTF-8 / NUL / 控制字（`filewrite.go` 的现有入口，一行不改） |
+
+**A-2 订正说明（2026-11-30，一次性 `nginx:alpine` 容器逐条 `nginx -t` 实测）**
+
+- **`limit_conn` 曾误写 `zone=` 前缀**：`limit_conn zone=kore_waf_conn 50;` 会被 nginx 当作 zone 名 `zone=kore_waf_conn` 去查共享内存区，报 `[emerg] zero size shared memory zone "zone=kore_waf_conn"`、`nginx -t` **exit 1**（连"syntax is ok"都是先打后炸）。正确形态是 `limit_conn kore_waf_conn 50;`。此笔误最初在 A-2 表与附录 B 各有一处，均已订正；照抄会让 P0 直接挂。
+- **`limit_req_zone` 不是"2–3 个 token"而是恰好 3 个**：省掉 `rate=` 报 `[emerg] invalid number of arguments in "limit_req_zone" directive`、exit 1。已订正为「恰好 3 个参数」。
+- **表格里刻意收窄的项（不是 nginx 限制，是实现时要自己判的）**：`<key>` 只许 `$binary_remote_addr`（nginx 也接受 `$request_uri`/`$server_name`）、`<名>` 必须 `kore_waf_` 前缀（`zone=cc` 合法）、`<size>` ≤16m（20m 合法）、`rate` 上限 1000（1001 合法）、状态码只 429/503（nginx 允许 400–599）、`limit_req` 参数必须规范顺序（nginx 允许 `nodelay burst=20` 倒序）。这些是**策略面**，不是语法面——实现时写进 `nginxwaf.go` 的校验，别误以为 nginx 会替你拦。
+- **"先定义后引用"同属策略面**：同文件后定义、跨文件后定义都实测 exit 0。我们的自包含约束是为了「回滚=删一个文件、不依赖 site 渲染顺序」，实现里必须**主动**校验"引用名已在本片段出现"，nginx 不会报错。
 
 安全论证要点（写进新 ADR）：本策略**不引入**任何"能在 root 进程内产生副作用"的指令——`limit_req_zone` 只是共享内存区声明（有界 ≤16m），`limit_req`/`limit_conn` 只是对已有请求计数的判定，`limit_req_status` 只改返回码。与 `access_log` / `perl_*` / `lua_*` 那类"以 root 打开任意文件 / 执行代码"的指令是完全不同的危害类。
 
@@ -415,9 +422,57 @@ type L7Settings struct {
 limit_req_zone  $binary_remote_addr zone=kore_waf_cc:10m  rate=10r/s;
 limit_conn_zone $binary_remote_addr zone=kore_waf_conn:10m;
 limit_req  zone=kore_waf_cc burst=20 nodelay;
-limit_conn zone=kore_waf_conn 50;
+limit_conn kore_waf_conn 50;
 limit_req_status  503;
 limit_conn_status 503;
 ```
 
 > 6 条指令、约 400 字节。它是**自包含**的：zone 定义与引用在同一个文件、同一上下文，回滚 = 删一个文件 + reload，不依赖 site 的渲染顺序，也不依赖其它片段是否存在。
+> **本条 `limit_conn kore_waf_conn 50;` 是订正后的正确形态**（2026-11-30：此前写作 `limit_conn zone=kore_waf_conn 50;`，容器实测报 `[emerg] zero size shared memory zone "zone=kore_waf_conn"`）。
+
+## 附录 C：A-2 指令形态逐条 `nginx -t` 实测记录（2026-11-30）
+
+**方法**：一次性 `nginx:alpine` 容器（nginx/1.31.9），每个用例只挂载一个最小 `conf.d` 目录，`docker run --rm --entrypoint nginx -v <case>:/etc/nginx/conf.d:ro nginx:alpine -t`；不装宿主 nginx、不开 VM、容器与临时目录用后即删。
+
+| # | 最小片段（定义 + 引用） | 表里形态 | `nginx -t` | 结论 |
+| --- | --- | --- | --- | --- |
+| c01 | `limit_req_zone $binary_remote_addr zone=kore_waf_cc:10m rate=10r/s;` + `limit_req zone=kore_waf_cc;` | 一致 | **0** | r/s 合法 |
+| c02 | 同上，`rate=60r/m` | 一致 | **0** | r/m 合法 |
+| c03 | `limit_req_zone $binary_remote_addr zone=kore_waf_cc:10m;`（**无 rate**） | 原文「恰好 2–3 个 token」 | **1** `invalid number of arguments in "limit_req_zone" directive` | **笔误②**：恰好 3 个参数，已订正 |
+| c04 | `limit_conn_zone $binary_remote_addr zone=kore_waf_conn:10m;` + `limit_conn kore_waf_conn 50;` | 一致（订正后） | **0** | 正确形态 |
+| c05 | `limit_req zone=<名>;` | 一致 | **0** | 无 burst/nodelay 合法 |
+| c06 | `limit_req zone=<名> burst=20;` | 一致 | **0** | |
+| c07 | `limit_req zone=<名> burst=20 nodelay;` | 一致 | **0** | P0 目标形态 |
+| c08 | `limit_req zone=<名> nodelay;` | 一致 | **0** | |
+| c09 | `limit_req zone=<名> nodelay burst=20;`（倒序） | 策略要求规范顺序 | **0** | nginx 允许倒序 → 顺序是我们**策略** |
+| c10 | `limit_req zone=<名> burst=0;` | 策略 1..1000 | **1** `invalid burst value "burst=0"` | nginx 本身要求 ≥1，与策略同向 |
+| c11 | `limit_req_status 429;` | 允许 429/503 | **0** | |
+| c12 | `limit_conn_status 429;` | 允许 429/503 | **0** | |
+| c13 | `limit_req_status 200;` | 只允许 429/503 | **1** `value must be between 400 and 599` | nginx 放宽到 400–599，429/503 是**策略收窄** |
+| c14 | **同文件**：`limit_req zone=<名>;` 在前、`limit_req_zone …` 在后 | 要求"先定义后引用" | **0** | nginx **不要求**顺序 → 自包含是**策略** |
+| c15 | **跨文件** `10-def.conf` 定义 / `20-use.conf` 引用 | 自包含 | **0** | 跨文件可用 |
+| c16 | **跨文件** `10-use.conf` 引用 / `20-def.conf` 定义 | 自包含 | **0** | 跨文件也可后定义 → 自包含是**策略** |
+| c17 | `limit_conn zone=kore_waf_conn 50;` | 原文 `zone=<名> <1..10000>` | **1** `zero size shared memory zone "zone=kore_waf_conn"` | **笔误①**（已订正） |
+| c18 | key `$request_uri` | 只许 `$binary_remote_addr` | **0** | key 限制是**策略** |
+| c19 | key `$server_name` | 同上 | **0** | 同上 |
+| c20 | `zone=cc:10m` + `limit_req zone=cc;`（无 `kore_waf_` 前缀） | 必须 `kore_waf_` 前缀 | **0** | 前缀是**策略** |
+| c21 | `zone=kore_waf_cc:20m`（>16m） | ≤16m | **0** | 上限是**策略**（共享内存预算） |
+| c22 | **附录 B 订正后的 6 条基准片段** | 一致 | **0** | P0 目标产物合法 |
+| c23 | 附录 B **原文**（含 `limit_conn zone=…`） | — | **1** | 复现笔误①，证明订正必要 |
+| c24 | `limit_req zone=kore_waf_cc;` 但全配置**无定义** | 要求已定义 | **1** `zero size shared memory zone "kore_waf_cc"` | 未定义引用必炸（与 c14/c16 组合=顺序无关、存在性有关） |
+| c25 | `limit_conn kore_waf_conn 50;` 无定义 | 同上 | **1** `zero size shared memory zone "kore_waf_conn"` | 同上 |
+| c26 | `limit_req_status 499;` | 只允许 429/503 | **0** | 400–599 内均合法 |
+| c27 | `limit_req zone=<名> burst=1;` | 1..1000 | **0** | 下界合法 |
+| c28 | 同名 zone **重复定义**（同 key） | 重名拒绝 | **1** `limit_req_zone "kore_waf_cc" is already bound to key "$binary_remote_addr"` | 与 R-DIR-07 同向 |
+| c29 | `limit_conn kore_waf_conn 0;` | 1..10000 | **1** `invalid number of connections "0"` | 与策略同向 |
+| c30 | `rate=0r/s` | 1..1000 | **1** `invalid rate "rate=0r/s"` | 与策略同向 |
+| c31 | `rate=1001r/s` | 1..1000 | **0** | 上限是**策略** |
+| c32 | `rate=10r/h` | 只 r/s、r/m | **1** `invalid rate "rate=10r/h"` | 与 R-DIR-01 一致（支撑反例 I-08） |
+| c33 | `limit_conn kore_waf_conn 1;` | 1..10000 | **0** | 下界合法 |
+
+**三条可复用的结论**（实现时必须自己判，别指望 nginx 报错）：
+1. **语法面 vs 策略面要分清**：`c09/c13/c14/c16/c18/c19/c20/c21/c31` 全是 nginx 接受但我们收窄的项；这些若只靠 `nginx -t` 兜底，会写出「校验形同虚设」的假安全。
+2. **"引用必须先定义"不是 nginx 规则**（c14/c16 exit 0），但**未定义必炸**（c24/c25 exit 1）——所以我们的自包含校验要判"存在性 + 本片段内出现过"，不能判"行的先后"。
+3. **只有 2 处真笔误**（c03 参数个数、c17 `limit_conn zone=` 前缀），其余形态与表一致；`r/h`、`burst=0`、`conn 0`、`rate=0`、重名 zone 五类由 nginx 自己拦，与策略同向，可作为第二道兜底。
+
+> 复跑方式（约 40s，20+ 容器）：按本表每行造一个 `conf.d` 目录，`docker run --rm --entrypoint nginx -v $PWD/<case>:/etc/nginx/conf.d:ro nginx:alpine -t`；`echo $?` 即判据。
