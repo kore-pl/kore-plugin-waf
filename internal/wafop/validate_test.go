@@ -3,6 +3,8 @@ package wafop
 import (
 	"strings"
 	"testing"
+
+	"github.com/pengtang1024/kore/pkg/pluginapi"
 )
 
 // TestCheckEngine 校验 engine 参数：空/auto 等价，非法值给可操作提示。
@@ -74,6 +76,30 @@ func TestCheckRuleIDFilter(t *testing.T) {
 	for _, raw := range []string{"a\nb", strings.Repeat("a", MaxRuleIDRunes+1)} {
 		if perr := checkRuleIDFilter(raw); perr == nil || perr.Code != "E_INVALID" {
 			t.Fatalf("checkRuleIDFilter(%q) 未返回 E_INVALID: %v", raw, perr)
+		}
+	}
+}
+
+// TestInvalidMessagesActionable 锁定 G-33 A3 判据：invalid() 文案须 ≥8 字且含「请/应/需/例/如」，
+// 否则 kore 仓 scripts/usability-check.sh 判 A3 FAIL。文案被改回不可操作时这里先红，门禁不再回归。
+func TestInvalidMessagesActionable(t *testing.T) {
+	var probe struct{ Limit int }
+	_, modeErr := checkMode("")
+	cases := []struct {
+		name string
+		perr *pluginapi.Error
+	}{
+		{"mode 缺参", modeErr},
+		{"rule_id 控制字符", checkRuleIDFilter("a\nb")},
+		{"params 非 JSON 对象", decodeStrict([]byte(`[]`), &probe)},
+		{"params 解析失败", decodeStrict([]byte(`{broken`), &probe)},
+	}
+	for _, tc := range cases {
+		if tc.perr == nil || tc.perr.Code != "E_INVALID" {
+			t.Fatalf("%s 应返回 E_INVALID，实际 %+v", tc.name, tc.perr)
+		}
+		if n := len([]rune(tc.perr.Message)); n < 8 || !strings.ContainsAny(tc.perr.Message, "请应需例如") {
+			t.Fatalf("%s 文案不满足 A3 判据（≥8 字且含 请/应/需/例/如）: %q（%d 字）", tc.name, tc.perr.Message, n)
 		}
 	}
 }

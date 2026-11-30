@@ -1,3 +1,22 @@
+## 0.8.2 — 2026-12-01
+
+### 修复（G-33 A3 可用性文案 · task-71）
+
+- 4 条 `E_INVALID` 文案改成可操作句子，满足 kore `scripts/usability-check.sh` 的 A3 判据
+  （`invalid("…")` 字面量 ≥8 字且含「请/应/需/例/如」）。只改文案，不改校验逻辑、不加 pending 豁免：
+  - `params 必须是 JSON 对象` → `请把 params 写成 JSON 对象，不要传数组、字符串或数字`
+  - `params 解析失败: <原因>` → `请检查 params 的字段名与取值（解析失败: <原因>）`
+  - `rule_id 不得包含控制字符` → `请去掉 rule_id 中的换行、制表符等控制字符后重试`
+  - `缺少必填参数 mode，可选：on / detection / off` → `缺少必填参数 mode，请传 on / detection / off 之一`
+- **版本 bump 原因**：`info.json` / `manifest.json` 的 `version` 变化会改变 dist sha
+  （RELEASE §1：同一 `id@version` 只允许一个 sha），按 patch 0.8.1 → 0.8.2；无能力面变化。
+
+### 测试
+
+- 新增 `TestInvalidMessagesActionable`：锁定上述 4 条文案的 A3 判据（≥8 字且含 请/应/需/例/如），
+  文案被改回不可操作时先红，避免门禁回归。
+- `GOWORK=off go test -count=1 ./...` 全绿；`make dist` 连跑两次 sha256 一致。
+
 ## 0.8.1 — 2026-12-01
 
 ### 修复（WAF L7 P1 · task-63 真机 E2E 收敛）

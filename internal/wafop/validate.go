@@ -44,7 +44,7 @@ func checkEngine(raw string) (string, *pluginapi.Error) {
 func checkMode(raw string) (string, *pluginapi.Error) {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	if value == "" {
-		return "", invalid("缺少必填参数 mode，可选：on / detection / off")
+		return "", invalid("缺少必填参数 mode，请传 on / detection / off 之一")
 	}
 	if !allowedModes[value] {
 		return "", invalid(fmt.Sprintf("mode=%q 非法，可选：on / detection / off", raw))
@@ -75,7 +75,7 @@ func checkRuleIDFilter(raw string) *pluginapi.Error {
 		return invalid(fmt.Sprintf("rule_id 超过 %d 个字符", MaxRuleIDRunes))
 	}
 	if strings.IndexFunc(raw, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-		return invalid("rule_id 不得包含控制字符")
+		return invalid("请去掉 rule_id 中的换行、制表符等控制字符后重试")
 	}
 	return nil
 }
@@ -110,12 +110,12 @@ func decodeStrict(raw json.RawMessage, target any) *pluginapi.Error {
 		return invalid("请传入参数对象 params（不能为空或 null）")
 	}
 	if trimmed[0] != '{' {
-		return invalid("params 必须是 JSON 对象")
+		return invalid("请把 params 写成 JSON 对象，不要传数组、字符串或数字")
 	}
 	decoder := json.NewDecoder(strings.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return invalid("params 解析失败: " + err.Error())
+		return invalid("请检查 params 的字段名与取值（解析失败: " + err.Error() + "）")
 	}
 	if err := ensureNoTrailing(decoder); err != nil {
 		return invalid(err.Error())
