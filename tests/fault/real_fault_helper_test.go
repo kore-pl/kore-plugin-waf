@@ -180,6 +180,7 @@ func (e *realFaultEnv) setFile(t *testing.T, path string, content []byte) {
 // realFaultChannel 是 P1 的宿主动作通道：动作落到真实子进程，受控写落到真实文件。
 type realFaultChannel struct {
 	env *realFaultEnv
+	t   *testing.T
 
 	calls  []string
 	writes [][]byte
@@ -213,8 +214,8 @@ type realFaultChannel struct {
 }
 
 // newRealFaultChannel 构造接在真实环境上的通道。
-func newRealFaultChannel(env *realFaultEnv) *realFaultChannel {
-	return &realFaultChannel{env: env}
+func newRealFaultChannel(t *testing.T, env *realFaultEnv) *realFaultChannel {
+	return &realFaultChannel{env: env, t: t}
 }
 
 // channel 返回注入 Runtime 的宿主通道。
@@ -346,9 +347,12 @@ func (c *realFaultChannel) runKilledTest() (wafop.RootActionOutput, error) {
 // runOOMTest 用 systemd-run --user --scope -p MemoryMax=32M 跑替身；替身申请 128 MiB，
 // 被 cgroup OOM 用 SIGKILL 杀死。返回带 memory.max 证据的可读错误。
 func (c *realFaultChannel) runOOMTest() (wafop.RootActionOutput, error) {
-	unit := fmt.Sprintf("waf-real-oom-%d-%d", os.Getpid(), time.Now().UnixNano())
+	// 统一命名 + 登记收尾：scope 可预测、可枚举，跑完不留 failed 记账。
+	// 断言口径完全不变——仍只看替身是否被内核 OOM SIGKILL 且返回可读错误。
+	unit := newFaultScopeUnit("real-oom")
+	registerFaultScopeCleanup(c.t, unit)
 	args := []string{
-		"--user", "--scope", "--collect",
+		"--user", "--quiet", "--scope", "--collect",
 		"-p", "MemoryMax=" + realCgroupMemoryMax,
 		"-p", "MemorySwapMax=0",
 		"--unit=" + unit,
@@ -462,9 +466,10 @@ func probeRealCgroupOOM(t *testing.T) {
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
 		skipRealFault(t, fmt.Sprintf("不可用环境：未挂载 cgroup v2（%v）；复现命令 `stat /sys/fs/cgroup/cgroup.controllers`", err))
 	}
-	unit := fmt.Sprintf("waf-real-probe-%d-%d", os.Getpid(), time.Now().UnixNano())
+	unit := newFaultScopeUnit("real-probe")
+	registerFaultScopeCleanup(t, unit)
 	args := []string{
-		"--user", "--scope", "--collect",
+		"--user", "--quiet", "--scope", "--collect",
 		"-p", "MemoryMax=" + realCgroupMemoryMax,
 		"-p", "MemorySwapMax=0",
 		"--unit=" + unit,

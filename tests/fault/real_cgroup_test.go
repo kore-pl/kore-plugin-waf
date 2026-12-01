@@ -22,7 +22,7 @@ func TestRealCgroupOOMRollback(t *testing.T) {
 	env.setFile(t, wafop.P1MapsPath, oldMaps)
 	env.setFile(t, wafop.P1ServerPath, oldServer)
 
-	channel := newRealFaultChannel(env)
+	channel := newRealFaultChannel(t, env)
 	channel.oomFirstTest = true
 	runtime := wafop.New(wafop.Options{Env: env.environment(), L7: channel.channel()})
 
