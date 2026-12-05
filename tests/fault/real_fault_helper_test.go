@@ -27,10 +27,11 @@ const (
 	// realFaultGate 是真实故障套件的环境门控；只有值为 "1" 时才真正注入。
 	realFaultGate = "KORE_REAL_FAULT"
 
-	// realCgroupMemoryMax 是真实 cgroup 用例的 MemoryMax（32 MiB）。
-	realCgroupMemoryMax = "32M"
-	// realCgroupMaxBytes 是 32 MiB 对应的 memory.max 字节数（用于核对限额确已生效）。
-	realCgroupMaxBytes = "33554432"
+	// cgroupSoftHeadroom 是软限余量：nginx 替身在 -t 阶段真实触碰的内存会越过它，
+	// 必然触发 memory.events.high 高水位节流，但 memory.high 不会杀进程。
+	cgroupSoftHeadroom = 4 << 20
+	// cgroupRelaxedHigh 是观测到高水位后放开到的软限（64 MiB），仍无硬限。
+	cgroupRelaxedHigh = 64 << 20
 
 	// realTimeoutRunnerContext / realTimeoutRunnerSleep 是真实超时用例的参数量：
 	// 子进程 sleep 5 充当 root-action runner，context 100ms 到点由 os/exec 杀进程并回收。
@@ -42,8 +43,8 @@ const (
 //
 //   - 普通 -t：打印成功并退出 0（回滚后的复核走这条真实路径）；
 //   - FAKE_NGINX_KILL_READY：写就绪文件后 exec sleep，等待外部 kill -9；
-//   - FAKE_NGINX_OOM：先打印自身 cgroup 的 memory.max / memory.swap.max，
-//     再 exec python3 申请并触碰 128 MiB，用于真实 cgroup OOM。
+//   - FAKE_NGINX_THROTTLE：真实申请并触碰约 8 MiB，越过「memory.current + 4 MiB」软限，
+//     触发内核高水位节流（memory.high，不会 OOM），随后打印正常成功行并退出 0。
 const fakeNginxScript = `#!/bin/sh
 case "$1" in
   -t)
@@ -51,12 +52,9 @@ case "$1" in
       : > "$FAKE_NGINX_KILL_READY"
       exec sleep 30
     fi
-    if [ -n "${FAKE_NGINX_OOM:-}" ]; then
-      CG="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
-      echo "fake-nginx cgroup memory.max=$(cat "$CG/memory.max") memory.swap.max=$(cat "$CG/memory.swap.max")"
-      exec python3 -c 'x=bytearray(134217728)
-for i in range(0,len(x),4096): x[i]=1
-print("survived")'
+    if [ -n "${FAKE_NGINX_THROTTLE:-}" ]; then
+      python3 -c 'x=bytearray(8388608)
+for i in range(0,len(x),4096): x[i]=1'
     fi
     echo "nginx: configuration file /etc/nginx/nginx.conf test is successful"
     exit 0
@@ -186,9 +184,9 @@ type realFaultChannel struct {
 	writes [][]byte
 
 	// 三类真实故障的开关（只影响第一次对应动作；回滚复核走真实成功路径）。
-	killFirstTest bool
-	oomFirstTest  bool
-	enospcServer  bool
+	killFirstTest     bool
+	throttleFirstTest bool
+	enospcServer      bool
 
 	// 真实超时：第一次 nginx -t 换成「真实子进程 sleep 5 + context 上限」。
 	timeoutFirstTest bool
@@ -198,10 +196,10 @@ type realFaultChannel struct {
 
 	killPID    int
 	killSignal syscall.Signal
-	oomSignal  syscall.Signal
-	oomOutput  string
-	oomMax     string
-	oomSwap    string
+
+	// 软限节流：cgroupDir 是本用例创建的委派子树，throttleEvents 记录跑完后的内核计数。
+	cgroupDir      string
+	throttleEvents cgroupEvents
 
 	enospcAttempted bool
 	enospcDone      bool
@@ -232,8 +230,8 @@ func (c *realFaultChannel) run(actionID string, _ []string) (wafop.RootActionOut
 		if c.killFirstTest && c.testCalls == 1 {
 			return c.runKilledTest()
 		}
-		if c.oomFirstTest && c.testCalls == 1 {
-			return c.runOOMTest()
+		if c.throttleFirstTest && c.testCalls == 1 {
+			return c.runThrottleTest()
 		}
 		if c.timeoutFirstTest && c.testCalls == 1 {
 			return c.runTimeoutTest()
@@ -344,46 +342,82 @@ func (c *realFaultChannel) runKilledTest() (wafop.RootActionOutput, error) {
 	return wafop.RootActionOutput{ExitCode: -1, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, waitErr
 }
 
-// runOOMTest 用 systemd-run --user --scope -p MemoryMax=32M 跑替身；替身申请 128 MiB，
-// 被 cgroup OOM 用 SIGKILL 杀死。返回带 memory.max 证据的可读错误。
-func (c *realFaultChannel) runOOMTest() (wafop.RootActionOutput, error) {
-	// 统一命名 + 登记收尾：scope 可预测、可枚举，跑完不留 failed 记账。
-	// 断言口径完全不变——仍只看替身是否被内核 OOM SIGKILL 且返回可读错误。
-	unit := newFaultScopeUnit("real-oom")
-	registerFaultScopeCleanup(c.t, unit)
-	args := []string{
-		"--user", "--quiet", "--scope", "--collect",
-		"-p", "MemoryMax=" + realCgroupMemoryMax,
-		"-p", "MemorySwapMax=0",
-		"--unit=" + unit,
-		c.env.script, "-t",
+// runThrottleTest 用软限节流替代硬限 OOM：启动器脚本先把自身登记进委派子树，
+// 软限为 max 时收紧到「memory.current + 4 MiB」，再 exec nginx 替身。替身在 -t
+// 阶段真实触碰约 8 MiB，越过软限触发 memory.events.high（内存节流 / 回收，不是斩杀）。
+// 观测到高水位后把 memory.high 放宽到 64 MiB，替身正常退出 0；返回成功结果供生产
+// p1Enable 继续走完四道门。全程 memory.max / memory.swap.max 保持 max，不含任何硬限。
+func (c *realFaultChannel) runThrottleTest() (wafop.RootActionOutput, error) {
+	if c.cgroupDir == "" {
+		return wafop.RootActionOutput{ExitCode: -1}, errors.New("未设置委派子树 cgroupDir，无法注入软限节流")
 	}
-	cmd := exec.Command("systemd-run", args...)
-	cmd.Env = append(os.Environ(), "FAKE_NGINX_OOM=1")
-	out, err := cmd.CombinedOutput()
-	c.oomOutput = string(out)
-	c.oomMax = cgroupValue(c.oomOutput, "memory.max")
-	c.oomSwap = cgroupValue(c.oomOutput, "memory.swap.max")
-	command := "systemd-run " + strings.Join(args, " ")
-	if err == nil {
-		return wafop.RootActionOutput{ExitCode: 0, Stdout: out}, fmt.Errorf(
-			"cgroup OOM 未触发：替身进程正常退出（命令：%s；输出：%s）", command, lastNonEmptyLine(c.oomOutput))
+	launcher := writeThrottleLauncher(c.t, c.cgroupDir, c.env.script)
+	cmd := exec.Command(launcher)
+	cmd.Env = append(os.Environ(), "FAKE_NGINX_THROTTLE=1", "FAKE_NGINX_DUMP="+c.env.dump)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return wafop.RootActionOutput{ExitCode: -1}, fmt.Errorf("启动软限启动器失败（命令：%s）：%w", cmd.String(), err)
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return wafop.RootActionOutput{ExitCode: -1}, fmt.Errorf(
-			"无法执行 systemd-run（命令：%s）：%w；输出：%s", command, err, lastNonEmptyLine(c.oomOutput))
+
+	// 在替身被软限卡住时轮询内核高水位事件；超时则回收进程并失败，不伪造节流。
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if readCgroupEvents(c.t, c.cgroupDir).High >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			c.t.Fatalf("等待 memory.events high≥1 超时（10s）：软限未触发，用例没有验证到节流；stdout=%s stderr=%s",
+				stdout.String(), stderr.String())
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	status, ok := exitErr.Sys().(syscall.WaitStatus)
-	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
-		return wafop.RootActionOutput{ExitCode: exitErr.ExitCode(), Stdout: out}, fmt.Errorf(
-			"cgroup 限额进程未死于 SIGKILL（命令：%s；状态：%v；输出：%s）",
-			command, err, lastNonEmptyLine(c.oomOutput))
+	// 观测到节流后放开到 64 MiB（仍无硬限），让替身正常完成。
+	writeMemoryHigh(c.t, c.cgroupDir, cgroupRelaxedHigh)
+
+	if err := cmd.Wait(); err != nil {
+		return wafop.RootActionOutput{ExitCode: -1, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()},
+			fmt.Errorf("软限节流后 nginx 替身未正常退出（命令：%s）：%w", cmd.String(), err)
 	}
-	c.oomSignal = status.Signal()
-	return wafop.RootActionOutput{ExitCode: 137, Stderr: out}, fmt.Errorf(
-		"nginx -t 进程被 cgroup OOM 杀死（SIGKILL；memory.max=%s memory.swap.max=%s；命令：%s；输出：%s）",
-		valueOrUnknown(c.oomMax), valueOrUnknown(c.oomSwap), command, lastNonEmptyLine(c.oomOutput))
+	events := readCgroupEvents(c.t, c.cgroupDir)
+	if events.OOM != 0 || events.OOMKill != 0 {
+		c.t.Fatalf("软限期间出现 OOM 事件（违反资源红线）：oom=%d oom_kill=%d\n%s",
+			events.OOM, events.OOMKill, events.raw)
+	}
+	c.throttleEvents = events
+	return wafop.RootActionOutput{ExitCode: 0, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
+}
+
+// writeThrottleLauncher 生成启动器：先把自己登记进子树，再按需收紧软限，最后 exec 替身。
+// 登记子树的动作发生在 exec 之前，因此替身及其 python3 子进程从启动起就在软限内。
+func writeThrottleLauncher(t *testing.T, cgroupDir, script string) string {
+	t.Helper()
+	body := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$$" > %s
+if [ "$(cat %s)" = "max" ]; then
+  cur=$(cat %s)
+  echo $((cur + %d)) > %s
+fi
+exec %s -t
+`, quoteShellArg(filepath.Join(cgroupDir, "cgroup.procs")),
+		quoteShellArg(filepath.Join(cgroupDir, "memory.high")),
+		quoteShellArg(filepath.Join(cgroupDir, "memory.current")),
+		cgroupSoftHeadroom,
+		quoteShellArg(filepath.Join(cgroupDir, "memory.high")),
+		quoteShellArg(script))
+	path := filepath.Join(t.TempDir(), "nginx-throttle-launcher.sh")
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("写入软限启动器失败：%v", err)
+	}
+	return path
+}
+
+// quoteShellArg 把路径单引号转义，嵌入 sh 命令时保持字面量。
+func quoteShellArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // write 模拟受控写：真实 tmp 文件 + rename；ENOSPC 用例把正文写到 /dev/full，
@@ -451,44 +485,6 @@ func probeRealENOSPC(t *testing.T) {
 	skipRealFault(t, fmt.Sprintf(
 		"不可用环境：写 /dev/full 未返回 ENOSPC（err=%v）；复现命令 `%s`（退出 %v，原文：%s）",
 		err, command, runErr, strings.TrimSpace(string(out))))
-}
-
-// probeRealCgroupOOM 确认 user scope 能应用 MemoryMax=32M 且关闭 swap；否则 skip 并打印命令与原文。
-func probeRealCgroupOOM(t *testing.T) {
-	t.Helper()
-	for _, bin := range []string{"systemd-run", "python3", "sh"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			skipRealFault(t, fmt.Sprintf(
-				"不可用环境：PATH 中无 %s（%v）；复现命令 `systemd-run --user --scope --collect -p MemoryMax=32M -p MemorySwapMax=0 sh -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max'`",
-				bin, err))
-		}
-	}
-	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
-		skipRealFault(t, fmt.Sprintf("不可用环境：未挂载 cgroup v2（%v）；复现命令 `stat /sys/fs/cgroup/cgroup.controllers`", err))
-	}
-	unit := newFaultScopeUnit("real-probe")
-	registerFaultScopeCleanup(t, unit)
-	args := []string{
-		"--user", "--quiet", "--scope", "--collect",
-		"-p", "MemoryMax=" + realCgroupMemoryMax,
-		"-p", "MemorySwapMax=0",
-		"--unit=" + unit,
-		"sh", "-c", `CG="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"; printf 'memory.max=%s\n' "$(cat "$CG/memory.max")"; printf 'memory.swap.max=%s\n' "$(cat "$CG/memory.swap.max")"`,
-	}
-	out, err := exec.Command("systemd-run", args...).CombinedOutput()
-	command := "systemd-run " + strings.Join(args, " ")
-	if err != nil {
-		skipRealFault(t, fmt.Sprintf(
-			"不可用环境：systemd-run --user --scope 启动失败（命令：`%s`；退出：%v；原文：%s）",
-			command, err, strings.TrimSpace(string(out))))
-	}
-	max := cgroupValue(string(out), "memory.max")
-	swap := cgroupValue(string(out), "memory.swap.max")
-	if max != realCgroupMaxBytes || swap != "0" {
-		skipRealFault(t, fmt.Sprintf(
-			"不可用环境：cgroup 限额未按预期生效（命令：`%s`；memory.max=%q memory.swap.max=%q；原文：%s）",
-			command, max, swap, strings.TrimSpace(string(out))))
-	}
 }
 
 // requireRealFailure 断言 P1 失败的三字段 / 回滚 / 不 reload / 无半写，并核对两文件逐字还原。
@@ -582,33 +578,4 @@ func requireRealCallTail(t *testing.T, calls, want []string) {
 			t.Fatalf("调用序列结尾不匹配：期望 %v，实际 %v", want, calls)
 		}
 	}
-}
-
-// cgroupValue 从 systemd-run 输出里解析 "key=value" 字段。
-func cgroupValue(output, key string) string {
-	for _, field := range strings.Fields(output) {
-		if strings.HasPrefix(field, key+"=") {
-			return strings.TrimPrefix(field, key+"=")
-		}
-	}
-	return ""
-}
-
-// lastNonEmptyLine 取输出最后一条非空行（错误信息里带原文证据，不刷屏）。
-func lastNonEmptyLine(text string) string {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	for index := len(lines) - 1; index >= 0; index-- {
-		if line := strings.TrimSpace(lines[index]); line != "" {
-			return line
-		}
-	}
-	return ""
-}
-
-// valueOrUnknown 补空值占位，避免错误信息出现空证据。
-func valueOrUnknown(value string) string {
-	if value == "" {
-		return "unknown"
-	}
-	return value
 }
