@@ -1,3 +1,11 @@
+# Changelog
+
+## [Unreleased]
+
+## [0.9.1] - 2026-12-24
+
+- 抬 `requires_kore` 上界至 `<0.3.0`，兼容内核 0.2.0；按 RELEASE.md §1 因 `info.json` 改变 dist sha 做 patch bump
+
 ## 0.9.0 — 2026-12-01
 
 ### 新增（WAF L7 P1 状态规则回读 · task-76）

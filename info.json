@@ -1,7 +1,7 @@
 {
   "id": "waf",
   "name": "WAF 插件",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "protocol": "kore.plugin.v1",
   "lifecycle": "lazy",
   "depth_level": "production",
@@ -31,7 +31,7 @@
     "waf.l7.p1Disable": "system:admin"
   },
   "triggers": [],
-  "requires_kore": ">=0.1.15 <0.2.0",
+  "requires_kore": ">=0.1.15 <0.3.0",
   "resources": {
     "memory_mb": 6,
     "cpu_quota": "15%",
@@ -42,7 +42,7 @@
   "scenario_tags": [
     "sec"
   ],
-  "size_bytes": 3012615,
+  "size_bytes": 3041916,
   "requires_root": true,
   "root_actions": [
     {
