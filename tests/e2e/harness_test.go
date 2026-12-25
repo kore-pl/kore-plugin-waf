@@ -20,12 +20,14 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -96,11 +98,71 @@ func nftUsable() bool {
 	return cmd.Run() == nil
 }
 
+// testFuncDecl 匹配 _test.go 中顶层测试 / 示例 / 基准 / 模糊测试声明。
+var testFuncDecl = regexp.MustCompile(`^func (Test|Example|Benchmark|Fuzz)[A-Za-z0-9_]*\(`)
+
+// skipNetNSSetup 判断本次调用是否无需为 e2e 构建插件与拉起私有 netns：
+//   - `-list` 只列举用例、不执行；
+//   - `-run` 未命中本包任何用例（如 G-33 A1 的 `-run ZeroParam`）：本包没有
+//     ZeroParam 用例时不应为无关过滤尝试 unshare（无 userns 权限时失败会直接
+//     os.Exit(1)，拖红整条 go test），交给 m.Run() 自然报 "no tests to run"。
+func skipNetNSSetup() bool {
+	// 进入 TestMain 时 flag.Parse() 尚未执行，测试包 flag 此刻仍为默认值。
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	if f := flag.Lookup("test.list"); f != nil && f.Value.String() != "" {
+		return true
+	}
+	f := flag.Lookup("test.run")
+	if f == nil {
+		return false
+	}
+	pattern := f.Value.String()
+	if pattern == "" {
+		return false
+	}
+	// -run 以 "/" 分段逐层匹配，顶层用例是否可能命中由第一段决定。
+	first := strings.Split(pattern, "/")[0]
+	re, err := regexp.Compile(first)
+	if err != nil {
+		return false // 非法表达式交给 m.Run() 由 Go 报错
+	}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(entry.Name())
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			decl := testFuncDecl.FindString(line)
+			if decl == "" {
+				continue
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(decl, "func "), "(")
+			if re.MatchString(name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // TestMain 负责「让测试跑在有 nft 权限的环境里」。
 //
-// 顺序：已在 netns 内 → 直接跑；宿主已能 nft（root）→ 直接跑；
+// 顺序：-list / -run 未选中本包用例 → 直接 m.Run()（过滤场景 Go 报 "no tests to run" 并以 0 退出）；
+// 已在 netns 内 → 直接跑；宿主已能 nft（root）→ 直接跑；
 // 否则 unshare -rn 进私有 netns 重跑自己；两者都不行 → 交给测试自己 skip 并说明原因。
 func TestMain(m *testing.M) {
+	if skipNetNSSetup() {
+		os.Exit(m.Run())
+	}
 	if os.Getenv(envInNetNS) == "1" {
 		os.Exit(m.Run())
 	}
